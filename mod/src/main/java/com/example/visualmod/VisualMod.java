@@ -3,19 +3,18 @@ package com.example.visualmod;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
-import org.lwjgl.glfw.GLFW;
 
 /**
  * Визуальный мод: фулбрайт (B), зум (C, удерживать), HUD с FPS/координатами (V).
@@ -38,19 +37,19 @@ public class VisualMod implements ClientModInitializer {
         KeyMapping.Category category =
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("visualmod", "main"));
 
-        fullbrightKey = KeyBindingHelper.registerKeyBinding(
-            new KeyMapping("key.visualmod.fullbright", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_B, category));
-        zoomKey = KeyBindingHelper.registerKeyBinding(
-            new KeyMapping("key.visualmod.zoom", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_C, category));
-        hudKey = KeyBindingHelper.registerKeyBinding(
-            new KeyMapping("key.visualmod.hud", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_V, category));
+        fullbrightKey = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.fullbright", InputConstants.KEY_B, category));
+        zoomKey = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.zoom", InputConstants.KEY_C, category));
+        hudKey = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.hud", InputConstants.KEY_V, category));
 
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
         HudElementRegistry.attachElementBefore(
             VanillaHudElements.CHAT,
             Identifier.fromNamespaceAndPath("visualmod", "info"),
-            VisualMod::renderHud);
+            VisualMod::extractHud);
     }
 
     private static void tick(Minecraft mc) {
@@ -71,7 +70,7 @@ public class VisualMod implements ClientModInitializer {
 
         while (hudKey.consumeClick()) {
             hud = !hud;
-            player.displayClientMessage(Component.literal("HUD: " + (hud ? "ON" : "OFF")), true);
+            player.sendSystemMessage(Component.literal("HUD: " + (hud ? "ON" : "OFF")));
         }
 
         while (fullbrightKey.consumeClick()) {
@@ -79,7 +78,7 @@ public class VisualMod implements ClientModInitializer {
             if (!fullbright) {
                 player.removeEffect(MobEffects.NIGHT_VISION);
             }
-            player.displayClientMessage(Component.literal("Fullbright: " + (fullbright ? "ON" : "OFF")), true);
+            player.sendSystemMessage(Component.literal("Fullbright: " + (fullbright ? "ON" : "OFF")));
         }
 
         if (fullbright) {
@@ -87,23 +86,23 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    private static void renderHud(GuiGraphics graphics, DeltaTracker tickCounter) {
+    private static void extractHud(GuiGraphicsExtractor graphics, DeltaTracker tickCounter) {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer p = mc.player;
-        if (!hud || p == null || mc.options.hideGui) return;
+        if (!hud || p == null) return;
 
         int x = 4;
         int y = 4;
         int line = 10;
         int white = 0xFFFFFFFF;
 
-        graphics.drawString(mc.font, mc.getFps() + " FPS", x, y, white, true);
-        graphics.drawString(mc.font,
+        graphics.text(mc.font, mc.getFps() + " FPS", x, y, white, true);
+        graphics.text(mc.font,
             String.format("XYZ: %.1f / %.1f / %.1f", p.getX(), p.getY(), p.getZ()),
             x, y + line, white, true);
-        graphics.drawString(mc.font, "Facing: " + p.getDirection().getName(), x, y + line * 2, white, true);
+        graphics.text(mc.font, "Facing: " + p.getDirection().getName(), x, y + line * 2, white, true);
         if (fullbright) {
-            graphics.drawString(mc.font, "Fullbright", x, y + line * 3, 0xFFFFFF55, true);
+            graphics.text(mc.font, "Fullbright", x, y + line * 3, 0xFFFFFF55, true);
         }
     }
 }
