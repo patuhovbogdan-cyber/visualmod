@@ -1,0 +1,68 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mod:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: current
+      - name: Build mod
+        working-directory: mod
+        run: gradle build --no-daemon
+      - name: Pick jar
+        run: |
+          cp "$(ls mod/build/libs/*.jar | grep -v -e sources -e dev | head -1)" visualmod.jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: visualmod-jar
+          path: visualmod.jar
+
+  launcher:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Set mod download URL
+        shell: bash
+        run: sed -i "s|OWNER/REPO|${{ github.repository }}|" launcher/Program.cs
+      - name: Build launcher
+        working-directory: launcher
+        run: |
+          dotnet add package CmlLib.Core
+          dotnet add package CmlLib.Core.ModLoaders.FabricMC
+          dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-exe
+          path: launcher/out/VisualModLauncher.exe
+
+  release:
+    needs: [mod, launcher]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          files: |
+            dist/visualmod.jar
+            dist/VisualModLauncher.exe
