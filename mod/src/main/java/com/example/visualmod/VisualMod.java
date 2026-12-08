@@ -313,4 +313,237 @@ public class VisualMod implements ClientModInitializer {
 
         int w = pad * 2;
         if (icon) w += 7 + gap;
-        for (int i = 0
+        for (int i = 0; i < n; i++) {
+            w += font.width(values[i]);
+            if (!units[i].isEmpty()) w += font.width(" " + units[i]);
+            if (i < n - 1) w += gap + 1 + gap;
+        }
+
+        roundRect(g, x, y, w, h, h / 2, a(PANEL_BG));
+
+        int cx = x + pad;
+        int ty = y + 4;
+
+        if (icon) {
+            int accent = pulse(0);
+            for (int row = 0; row < 7; row++) {
+                int half = 3 - Math.abs(row - 3);
+                g.fill(cx + 3 - half, y + 4 + row, cx + 3 + half + 1, y + 5 + row, a(accent));
+            }
+            cx += 7 + gap;
+        }
+
+        for (int i = 0; i < n; i++) {
+            g.text(font, values[i], cx, ty, a(colors[i]), true);
+            cx += font.width(values[i]);
+            if (!units[i].isEmpty()) {
+                String u = " " + units[i];
+                g.text(font, u, cx, ty, a(GRAY), true);
+                cx += font.width(u);
+            }
+            if (i < n - 1) {
+                cx += gap;
+                g.fill(cx, y + 4, cx + 1, y + h - 4, a(0x40FFFFFF));
+                cx += 1 + gap;
+            }
+        }
+    }
+
+    /** Панель с именем и здоровьем существа под прицелом. */
+    private static void drawTarget(GuiGraphicsExtractor g, Minecraft mc) {
+        long since = System.currentTimeMillis() - targetSeenAt;
+        boolean show = targetEntity != null && targetEntity.isAlive() && since < 2000;
+        targetAlpha += ((show ? 1.0 : 0.0) - targetAlpha) * 0.2;
+        if (targetAlpha < 0.03 || targetEntity == null) return;
+
+        LivingEntity e = targetEntity;
+        Font font = mc.font;
+
+        double max = Math.max(1.0, e.getMaxHealth());
+        double hp = Math.max(0.0, e.getHealth());
+        if (shownFor != e) {
+            shownFor = e;
+            shownHealth = hp;
+        }
+        shownHealth += (hp - shownHealth) * 0.15;
+        double frac = Math.max(0.0, Math.min(1.0, shownHealth / max));
+
+        String name = e.getName().getString();
+        String tag = (e instanceof Player) ? "Player" : "Mob";
+        String hpText = String.format(Locale.ROOT, "%.1f/%.0f", hp, max);
+
+        int w = Math.max(120, 22 + font.width(name) + 10 + font.width(tag) + 8);
+        int h = 38;
+        int x = mc.getWindow().getGuiScaledWidth() / 2 + 18;
+        int y = mc.getWindow().getGuiScaledHeight() / 2 + 18;
+
+        extraAlpha = targetAlpha;
+        try {
+            roundRect(g, x, y, w, h, 4, a(PANEL_BG));
+
+            // Квадрат с первой буквой имени
+            int accent = pulse(0);
+            roundRect(g, x + 6, y + 8, 14, 14, 3, a(accent));
+            String letter = name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase();
+            g.text(font, letter, x + 13 - font.width(letter) / 2, y + 11, a(0xFF121218), false);
+
+            // Имя и метка
+            g.text(font, name, x + 26, y + 6, a(WHITE), true);
+            g.text(font, tag, x + w - 8 - font.width(tag), y + 6, a(RED), true);
+
+            // Полоса здоровья
+            int bx = x + 26;
+            int bw = w - 26 - 8;
+            int by = y + 19;
+            g.fill(bx, by, bx + bw, by + 5, a(0x44FFFFFF));
+            int fillW = Math.max(frac > 0 ? 1 : 0, (int) (bw * frac));
+            g.fill(bx, by, bx + fillW, by + 5, a(pulse(1)));
+
+            // Число
+            g.text(font, hpText, bx, y + 27, a(GRAY), true);
+        } finally {
+            extraAlpha = 1.0;
+        }
+    }private static void drawCompass(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
+        Font font = mc.font;
+        int cx = mc.getWindow().getGuiScaledWidth() / 2;
+        int w = 170;
+        int h = 16;
+        int x = cx - w / 2;
+        int y = 6;
+
+        panel(g, x, y, w, h, pulse(2));
+
+        String[] names = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+        double heading = (((double) p.getYRot() + 180.0) % 360.0 + 360.0) % 360.0;
+        for (int i = 0; i < names.length; i++) {
+            double delta = ((i * 45.0 - heading + 540.0) % 360.0) - 180.0;
+            if (Math.abs(delta) > 70) continue;
+            int tx = cx + (int) (delta * 1.1);
+            String name = names[i];
+            int color = name.length() == 1 ? WHITE : GRAY;
+            if (Math.abs(delta) < 6) color = pulse(0);
+            g.text(font, name, tx - font.width(name) / 2, y + 4, a(color), true);
+        }
+        // Маркер по центру
+        g.fill(cx - 1, y + h - 2, cx + 2, y + h - 1, a(pulse(0)));
+    }
+
+    private static void drawModules(GuiGraphicsExtractor g, Minecraft mc) {
+        Font font = mc.font;
+        List<String> list = new ArrayList<>();
+        if (fullbright) list.add("Fullbright");
+        if (zooming) list.add("Zoom");
+        list.add(mc.options.mainHand().get() == HumanoidArm.LEFT ? "Hand: Left" : "Hand: Right");
+        list.sort((s1, s2) -> Integer.compare(font.width(s2), font.width(s1)));
+
+        int screenW = mc.getWindow().getGuiScaledWidth();
+        int y = 6;
+        for (int i = 0; i < list.size(); i++) {
+            String s = list.get(i);
+            int w = font.width(s) + 14;
+            int x = screenW - 6 - w;
+            panel(g, x, y, w, 14, pulse(i * 1.3));
+            g.text(font, s, x + 8, y + 3, a(WHITE), true);
+            y += 16;
+        }
+    }
+
+    private static void drawArmor(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
+        Font font = mc.font;
+        String[] labels = {"HEL", "CHT", "LEG", "BTS", "HND"};
+        ItemStack[] stacks = {
+            p.getItemBySlot(EquipmentSlot.HEAD),
+            p.getItemBySlot(EquipmentSlot.CHEST),
+            p.getItemBySlot(EquipmentSlot.LEGS),
+            p.getItemBySlot(EquipmentSlot.FEET),
+            p.getMainHandItem()
+        };
+
+        List<Integer> rows = new ArrayList<>();
+        for (int i = 0; i < stacks.length; i++) {
+            ItemStack s = stacks[i];
+            if (!s.isEmpty() && s.isDamageableItem()) rows.add(i);
+        }
+        if (rows.isEmpty()) return;
+
+        int labelW = 26;
+        int barW = 44;
+        int pctW = font.width("100%");
+        int w = 8 + labelW + barW + 6 + pctW + 8;
+        int rowH = 11;
+        int h = 6 + rows.size() * rowH + 3;
+        int x = mc.getWindow().getGuiScaledWidth() - w - 6;
+        int y = mc.getWindow().getGuiScaledHeight() - h - 6;
+
+        panel(g, x, y, w, h, pulse(4));
+
+        for (int r = 0; r < rows.size(); r++) {
+            int i = rows.get(r);
+            ItemStack s = stacks[i];
+            int max = Math.max(1, s.getMaxDamage());
+            int left = Math.max(0, max - s.getDamageValue());
+            int pct = (int) Math.round(100.0 * left / max);
+            int color = pct > 50 ? GREEN : (pct > 25 ? YELLOW : RED);
+
+            int ry = y + 6 + r * rowH;
+            g.text(font, labels[i], x + 8, ry, a(GRAY), true);
+
+            int bx = x + 8 + labelW;
+            g.fill(bx, ry + 2, bx + barW, ry + 7, a(0x66FFFFFF));
+            g.fill(bx, ry + 2, bx + Math.max(1, barW * pct / 100), ry + 7, a(color));
+
+            g.text(font, pct + "%", bx + barW + 6, ry, a(color), true);
+        }
+    }
+
+    // ------------------------------------------------------------------ помощники
+
+    /** Прямоугольник со скруглёнными углами радиуса r. */
+    private static void roundRect(GuiGraphicsExtractor g, int x, int y, int w, int h, int r, int color) {
+        for (int dy = 0; dy < h; dy++) {
+            int inset = 0;
+            if (dy < r) {
+                double d = r - dy - 0.5;
+                inset = (int) Math.round(r - Math.sqrt(Math.max(0.0, (double) r * r - d * d)));
+            } else if (dy >= h - r) {
+                double d = dy - (h - r) + 0.5;
+                inset = (int) Math.round(r - Math.sqrt(Math.max(0.0, (double) r * r - d * d)));
+            }
+            g.fill(x + inset, y + dy, x + w - inset, y + dy + 1, color);
+        }
+    }
+
+    /** Тёмная панель со скруглёнными углами и цветной полоской слева. */
+    private static void panel(GuiGraphicsExtractor g, int x, int y, int w, int h, int accent) {
+        g.fill(x + 1, y, x + w - 1, y + h, a(PANEL_BG));
+        g.fill(x, y + 1, x + w, y + h - 1, a(PANEL_BG));
+        g.fill(x, y + 1, x + 2, y + h - 1, a(accent));
+    }
+
+    /** Применяет к цвету общую прозрачность HUD (для плавного появления). */
+    private static int a(int argb) {
+        int alpha = (int) (((argb >>> 24) & 0xFF) * hudAlpha * extraAlpha);
+        return (alpha << 24) | (argb & 0xFFFFFF);
+    }
+
+    /** Пульсирующий цвет между двумя акцентами. */
+    private static int pulse(double phase) {
+        double t = 0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 600.0 + phase);
+        return lerp(ACCENT_A, ACCENT_B, t);
+    }
+
+    private static int lerp(int c1, int c2, double t) {
+        int r1 = (c1 >> 16) & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = c1 & 0xFF;
+        int r2 = (c2 >> 16) & 0xFF, g2 = (c2 >> 8) & 0xFF, b2 = c2 & 0xFF;
+        int r = (int) (r1 + (r2 - r1) * t);
+        int gr = (int) (g1 + (g2 - g1) * t);
+        int b = (int) (b1 + (b2 - b1) * t);
+        return 0xFF000000 | (r << 16) | (gr << 8) | b;
+    }
+
+    private static String capitalize(String s) {
+        if (s == null || s.isEmpty()) return s;
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+}
