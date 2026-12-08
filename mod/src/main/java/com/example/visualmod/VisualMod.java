@@ -15,9 +15,10 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.HumanoidArm;
 
 /**
- * Визуальный мод: фулбрайт (B), зум (C, удерживать), HUD с FPS/координатами (V).
+ * Визуальный мод: фулбрайт (B), зум (C, удерживать), HUD (V), смена основной руки (H).
  * Никаких преимуществ в бою или поиске ресурсов он не даёт.
  */
 public class VisualMod implements ClientModInitializer {
@@ -31,6 +32,7 @@ public class VisualMod implements ClientModInitializer {
     private static KeyMapping fullbrightKey;
     private static KeyMapping zoomKey;
     private static KeyMapping hudKey;
+    private static KeyMapping handsKey;
 
     @Override
     public void onInitializeClient() {
@@ -43,6 +45,8 @@ public class VisualMod implements ClientModInitializer {
             new KeyMapping("key.visualmod.zoom", InputConstants.KEY_C, category));
         hudKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.hud", InputConstants.KEY_V, category));
+        handsKey = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.hands", InputConstants.KEY_H, category));
 
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
@@ -71,6 +75,14 @@ public class VisualMod implements ClientModInitializer {
         while (hudKey.consumeClick()) {
             hud = !hud;
             player.sendSystemMessage(Component.literal("HUD: " + (hud ? "ON" : "OFF")));
+        }
+
+        while (handsKey.consumeClick()) {
+            HumanoidArm next = mc.options.mainHand().get() == HumanoidArm.RIGHT
+                ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
+            mc.options.mainHand().set(next);
+            player.sendSystemMessage(Component.literal(
+                "Main hand: " + (next == HumanoidArm.LEFT ? "LEFT" : "RIGHT")));
         }
 
         while (fullbrightKey.consumeClick()) {
