@@ -29,6 +29,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
+import org.lwjgl.glfw.GLFW;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -61,8 +62,8 @@ public class VisualMod implements ClientModInitializer {
     private static final int TOGGLE_ON_KNOB = 0xFFA855F7;
     private static final int TOGGLE_OFF_TRACK = 0xFF2D2B38;
     private static final int TOGGLE_OFF_KNOB = 0xFF6B687B;
-    private static final int ACCENT_A = 0xFFA855F7; // фиолетовый
-    private static final int ACCENT_B = 0xFF22D3EE; // бирюзовый
+    private static final int ACCENT_A = 0xFFA855F7;
+    private static final int ACCENT_B = 0xFF22D3EE;
     private static final int WHITE = 0xFFFFFFFF;
     private static final int GRAY = 0xFF9CA3AF;
     private static final int GREEN = 0xFF4ADE80;
@@ -85,6 +86,7 @@ public class VisualMod implements ClientModInitializer {
     private static double extraAlpha = 1.0;
     private static boolean openMenuNextTick = false;
     private static boolean leftMouseWasDown = false;
+    private static long lastClickTimeMs = 0L;
 
     // Информация о существе под прицелом
     private static LivingEntity targetEntity = null;
@@ -174,78 +176,50 @@ public class VisualMod implements ClientModInitializer {
         return false;
     }
 
-    private static boolean isLeftMouseDown(Minecraft mc) {
+    private static long getWindowHandle(Minecraft mc) {
         try {
-            long windowHandle = 0L;
-            try {
-                Method wm = Minecraft.class.getMethod("getWindow");
-                Object win = wm.invoke(mc);
-                Method hm = win.getClass().getMethod("getWindow");
-                windowHandle = ((Number) hm.invoke(win)).longValue();
-            } catch (Throwable ignored) {
+            Object win = null;
+            for (String wName : new String[] {"getWindow", "window"}) {
                 try {
-                    Method wm = Minecraft.class.getMethod("window");
-                    Object win = wm.invoke(mc);
-                    for (String mName : new String[] {"window", "handle", "address"}) {
-                        try {
-                            Method hm = win.getClass().getMethod(mName);
-                            if (hm.getParameterCount() == 0) {
-                                windowHandle = ((Number) hm.invoke(win)).longValue();
-                                break;
-                            }
-                        } catch (NoSuchMethodException ignored2) {
-                        }
-                    }
-                } catch (Throwable ignored2) {
-                }
-            }
-            if (windowHandle != 0L) {
-                Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
-                Method getMouseButton = glfwClass.getMethod("glfwGetMouseButton", long.class, int.class);
-                int state = ((Number) getMouseButton.invoke(null, windowHandle, 0)).intValue();
-                return state == 1; // GLFW_PRESS
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
-
-    private static int[] getGuiMousePos(Minecraft mc) {
-        int mx = 0;
-        int my = 0;
-        try {
-            double rawX = 0.0;
-            double rawY = 0.0;
-            for (String mName : new String[] {"mouseHandler", "getMouseHandler"}) {
-                try {
-                    Method mhMethod = Minecraft.class.getMethod(mName);
-                    if (mhMethod.getParameterCount() == 0) {
-                        Object mh = mhMethod.invoke(mc);
-                        for (String xm : new String[] {"xpos", "getXPos"}) {
-                            try {
-                                Method m = mh.getClass().getMethod(xm);
-                                if (m.getParameterCount() == 0) {
-                                    rawX = ((Number) m.invoke(mh)).doubleValue();
-                                    break;
-                                }
-                            } catch (NoSuchMethodException ignored) {
-                            }
-                        }
-                        for (String ym : new String[] {"ypos", "getYPos"}) {
-                            try {
-                                Method m = mh.getClass().getMethod(ym);
-                                if (m.getParameterCount() == 0) {
-                                    rawY = ((Number) m.invoke(mh)).doubleValue();
-                                    break;
-                                }
-                            } catch (NoSuchMethodException ignored) {
-                            }
-                        }
+                    Method wm = Minecraft.class.getMethod(wName);
+                    if (wm.getParameterCount() == 0) {
+                        win = wm.invoke(mc);
                         break;
                     }
                 } catch (NoSuchMethodException ignored) {
                 }
             }
+            if (win == null) return 0L;
+
+            for (String hName : new String[] {"getWindow", "window", "handle", "address"}) {
+                try {
+                    Method hm = win.getClass().getMethod(hName);
+                    if (hm.getParameterCount() == 0) {
+                        Object val = hm.invoke(win);
+                        if (val instanceof Number num) {
+                            long handle = num.longValue();
+                            if (handle != 0L) return handle;
+                        }
+                    }
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+            for (Field f : win.getClass().getFields()) {
+                if (f.getType() == long.class || f.getType() == Long.class) {
+                    long handle = f.getLong(win);
+                    if (handle != 0L) return handle;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0L;
+    }
+
+    private static int[] getGlfwGuiMousePos(Minecraft mc, long handle) {
+        try {
+            double[] xpos = new double[1];
+            double[] ypos = new double[1];
+            GLFW.glfwGetCursorPos(handle, xpos, ypos);
 
             Object win = null;
             for (String wName : new String[] {"getWindow", "window"}) {
@@ -258,12 +232,8 @@ public class VisualMod implements ClientModInitializer {
                 } catch (NoSuchMethodException ignored) {
                 }
             }
-
+            int sw = 1, sh = 1, pw = 1, ph = 1;
             if (win != null) {
-                int sw = 1;
-                int sh = 1;
-                int pw = 1;
-                int ph = 1;
                 for (String sName : new String[] {"getGuiScaledWidth", "guiScaledWidth"}) {
                     try {
                         Method m = win.getClass().getMethod(sName);
@@ -304,12 +274,13 @@ public class VisualMod implements ClientModInitializer {
                     } catch (NoSuchMethodException ignored) {
                     }
                 }
-                mx = (int) (rawX * sw / pw);
-                my = (int) (rawY * sh / ph);
             }
+            int mx = (int) (xpos[0] * sw / pw);
+            int my = (int) (ypos[0] * sh / ph);
+            return new int[] {mx, my};
         } catch (Throwable ignored) {
         }
-        return new int[] {mx, my};
+        return new int[] {0, 0};
     }
 
     private static void notifyPlayer(String text) {
@@ -430,13 +401,12 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
+        long handle = getWindowHandle(mc);
+        boolean leftDown = handle != 0L && GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
         Object currentScreen = getCurrentScreen(mc);
-        boolean leftDown = isLeftMouseDown(mc);
-        if (currentScreen instanceof VisualMenuScreen menuScreen) {
-            if (leftDown && !leftMouseWasDown) {
-                int[] pos = getGuiMousePos(mc);
-                menuScreen.handleClickAt(pos[0], pos[1], 0);
-            }
+        if (currentScreen instanceof VisualMenuScreen menuScreen && leftDown && !leftMouseWasDown) {
+            int[] pos = getGlfwGuiMousePos(mc, handle);
+            menuScreen.handleClickAt(pos[0], pos[1], 0);
         }
         leftMouseWasDown = leftDown;
 
@@ -445,7 +415,6 @@ public class VisualMod implements ClientModInitializer {
         LocalPlayer player = mc.player;
         if (player == null) return;
 
-        // Поиск ближайшей живой цели при подходе ближе TARGET_BOX_RANGE
         LivingEntity closest = null;
         double closestDist = TARGET_BOX_RANGE;
         if (hitboxCustomizer && mc.level != null) {
@@ -461,7 +430,6 @@ public class VisualMod implements ClientModInitializer {
         }
         nearbyTarget = closest;
 
-        // Существо, на которое сейчас наведён прицел (в обычной дальности игры)
         Entity picked = mc.crosshairPickEntity;
         if (picked instanceof LivingEntity living && living != player && living.isAlive()) {
             targetEntity = living;
@@ -500,7 +468,6 @@ public class VisualMod implements ClientModInitializer {
         bounds.put(id, new int[] {x, y, w, h});
     }
 
-    /** Квадрат вокруг цели при подходе ближе TARGET_BOX_RANGE в стиле Pulse Visuals. */
     private static void drawTargetBox(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p, DeltaTracker tickCounter) {
         boolean showBox = hitboxCustomizer && nearbyTarget != null && nearbyTarget.isAlive()
             && p.distanceTo(nearbyTarget) <= TARGET_BOX_RANGE;
@@ -592,7 +559,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    /** Две таблетки слева сверху: ник | пинг | FPS и координаты | направление | время. */
     private static void drawPills(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
         Font font = mc.font;
         int fps = mc.getFps();
@@ -675,7 +641,6 @@ public class VisualMod implements ClientModInitializer {
         return w;
     }
 
-    /** Панель с именем и здоровьем существа под прицелом. */
     private static void drawTarget(GuiGraphicsExtractor g, Minecraft mc) {
         long since = System.currentTimeMillis() - targetSeenAt;
         boolean show = targetEntity != null && targetEntity.isAlive() && since < 2000;
@@ -958,15 +923,22 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        private boolean handleClickAt(double x, double y, int button) {
+        private synchronized boolean handleClickAt(double x, double y, int button) {
             if (button != 0) return false;
+            long now = System.currentTimeMillis();
+            if (now - lastClickTimeMs < 120) return true;
+            lastClickTimeMs = now;
+
             rebuildEntries();
             int mx = (int) x;
             int my = (int) y;
+            notifyPlayer("Click at (" + mx + ", " + my + ")");
+
             for (int i = 0; i < tabRects.size(); i++) {
                 int[] r = tabRects.get(i);
                 if (mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) {
                     tab = i;
+                    rebuildEntries();
                     return true;
                 }
             }
