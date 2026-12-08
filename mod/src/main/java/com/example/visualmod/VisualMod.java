@@ -45,7 +45,7 @@ import java.util.Map;
 import java.util.Properties;
 
 /**
- * Визуальный мод с меню в стиле скриншота (клавиша R), фулбрайтом (B), зумом (C), HUD (V), сменой руки (H).
+ * Визуальный мод с меню в стиле скриншота (Правый Шифт), фулбрайтом (B), зумом (C), HUD (V), сменой руки (H).
  */
 public class VisualMod implements ClientModInitializer {
     private static final int ZOOM_FOV = 30;
@@ -129,7 +129,7 @@ public class VisualMod implements ClientModInitializer {
         handsKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.hands", InputConstants.KEY_H, category));
         menuKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.visualmod.menu", InputConstants.KEY_R, category));
+            new KeyMapping("key.visualmod.menu", InputConstants.KEY_RSHIFT, category));
 
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
@@ -144,8 +144,20 @@ public class VisualMod implements ClientModInitializer {
     private static void tick(Minecraft mc) {
         if (openMenuNextTick) {
             openMenuNextTick = false;
-            if (mc.screen == null && mc.player != null) {
-                mc.setScreen(new VisualMenuScreen());
+            if (mc.player != null) {
+                Screen current = null;
+                try {
+                    current = mc.screen;
+                } catch (Throwable t) {
+                    try {
+                        java.lang.reflect.Field f = Minecraft.class.getField("screen");
+                        current = (Screen) f.get(mc);
+                    } catch (Throwable ignored) {}
+                }
+                if (current == null) {
+                    Screen visualScreen = new VisualMenuScreen();
+                    mc.setScreen(visualScreen);
+                }
             }
         }
 
@@ -662,11 +674,9 @@ public class VisualMod implements ClientModInitializer {
             int px = (sw - panelW) / 2;
             int py = (sh - panelH) / 2;
 
-            // Основное окно в стиле скриншота
             roundRect(g, px, py, panelW, panelH, 8, MENU_BG);
             g.fill(px + 1, py, px + panelW - 1, py + 1, CARD_BORDER);
 
-            // Шапка и вкладки: Visuals | HUD | Unilites
             int headerY = py + 12;
             int accent = pulse(0);
             for (int row = 0; row < 9; row++) {
@@ -688,7 +698,6 @@ public class VisualMod implements ClientModInitializer {
                 tx += w + 18;
             }
 
-            // Двухколоночная сетка карточек модулей
             int gridTop = py + 38;
             int padX = 16;
             int gapX = 12;
@@ -717,14 +726,12 @@ public class VisualMod implements ClientModInitializer {
                 int labelColor = entry.enabled || hovered ? WHITE : GRAY;
                 g.text(font, entry.title, cx + 12, cy + 9, labelColor, false);
 
-                // Три точки "..." справа
                 int dotsX = cx + cardW - 44;
                 int dotsY = cy + cardH / 2;
                 for (int d = -2; d <= 2; d += 2) {
                     g.fill(dotsX + d, dotsY, dotsX + d + 1, dotsY + 1, GRAY);
                 }
 
-                // Переключатель (toggle pill)
                 int swW = 24;
                 int swH = 12;
                 int swX = cx + cardW - 30;
