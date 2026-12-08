@@ -14,7 +14,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -85,6 +84,7 @@ public class VisualMod implements ClientModInitializer {
     private static double hudAlpha = 1.0;
     private static double extraAlpha = 1.0;
     private static boolean openMenuNextTick = false;
+    private static boolean leftMouseWasDown = false;
 
     // Информация о существе под прицелом
     private static LivingEntity targetEntity = null;
@@ -174,10 +174,149 @@ public class VisualMod implements ClientModInitializer {
         return false;
     }
 
+    private static boolean isLeftMouseDown(Minecraft mc) {
+        try {
+            long windowHandle = 0L;
+            try {
+                Method wm = Minecraft.class.getMethod("getWindow");
+                Object win = wm.invoke(mc);
+                Method hm = win.getClass().getMethod("getWindow");
+                windowHandle = ((Number) hm.invoke(win)).longValue();
+            } catch (Throwable ignored) {
+                try {
+                    Method wm = Minecraft.class.getMethod("window");
+                    Object win = wm.invoke(mc);
+                    for (String mName : new String[] {"window", "handle", "address"}) {
+                        try {
+                            Method hm = win.getClass().getMethod(mName);
+                            if (hm.getParameterCount() == 0) {
+                                windowHandle = ((Number) hm.invoke(win)).longValue();
+                                break;
+                            }
+                        } catch (NoSuchMethodException ignored2) {
+                        }
+                    }
+                } catch (Throwable ignored2) {
+                }
+            }
+            if (windowHandle != 0L) {
+                Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
+                Method getMouseButton = glfwClass.getMethod("glfwGetMouseButton", long.class, int.class);
+                int state = ((Number) getMouseButton.invoke(null, windowHandle, 0)).intValue();
+                return state == 1; // GLFW_PRESS
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static int[] getGuiMousePos(Minecraft mc) {
+        int mx = 0;
+        int my = 0;
+        try {
+            double rawX = 0.0;
+            double rawY = 0.0;
+            for (String mName : new String[] {"mouseHandler", "getMouseHandler"}) {
+                try {
+                    Method mhMethod = Minecraft.class.getMethod(mName);
+                    if (mhMethod.getParameterCount() == 0) {
+                        Object mh = mhMethod.invoke(mc);
+                        for (String xm : new String[] {"xpos", "getXPos"}) {
+                            try {
+                                Method m = mh.getClass().getMethod(xm);
+                                if (m.getParameterCount() == 0) {
+                                    rawX = ((Number) m.invoke(mh)).doubleValue();
+                                    break;
+                                }
+                            } catch (NoSuchMethodException ignored) {
+                            }
+                        }
+                        for (String ym : new String[] {"ypos", "getYPos"}) {
+                            try {
+                                Method m = mh.getClass().getMethod(ym);
+                                if (m.getParameterCount() == 0) {
+                                    rawY = ((Number) m.invoke(mh)).doubleValue();
+                                    break;
+                                }
+                            } catch (NoSuchMethodException ignored) {
+                            }
+                        }
+                        break;
+                    }
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+
+            Object win = null;
+            for (String wName : new String[] {"getWindow", "window"}) {
+                try {
+                    Method wm = Minecraft.class.getMethod(wName);
+                    if (wm.getParameterCount() == 0) {
+                        win = wm.invoke(mc);
+                        break;
+                    }
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+
+            if (win != null) {
+                int sw = 1;
+                int sh = 1;
+                int pw = 1;
+                int ph = 1;
+                for (String sName : new String[] {"getGuiScaledWidth", "guiScaledWidth"}) {
+                    try {
+                        Method m = win.getClass().getMethod(sName);
+                        if (m.getParameterCount() == 0) {
+                            sw = Math.max(1, ((Number) m.invoke(win)).intValue());
+                            break;
+                        }
+                    } catch (NoSuchMethodException ignored) {
+                    }
+                }
+                for (String sName : new String[] {"getGuiScaledHeight", "guiScaledHeight"}) {
+                    try {
+                        Method m = win.getClass().getMethod(sName);
+                        if (m.getParameterCount() == 0) {
+                            sh = Math.max(1, ((Number) m.invoke(win)).intValue());
+                            break;
+                        }
+                    } catch (NoSuchMethodException ignored) {
+                    }
+                }
+                for (String pName : new String[] {"getWidth", "width"}) {
+                    try {
+                        Method m = win.getClass().getMethod(pName);
+                        if (m.getParameterCount() == 0) {
+                            pw = Math.max(1, ((Number) m.invoke(win)).intValue());
+                            break;
+                        }
+                    } catch (NoSuchMethodException ignored) {
+                    }
+                }
+                for (String pName : new String[] {"getHeight", "height"}) {
+                    try {
+                        Method m = win.getClass().getMethod(pName);
+                        if (m.getParameterCount() == 0) {
+                            ph = Math.max(1, ((Number) m.invoke(win)).intValue());
+                            break;
+                        }
+                    } catch (NoSuchMethodException ignored) {
+                    }
+                }
+                mx = (int) (rawX * sw / pw);
+                my = (int) (rawY * sh / ph);
+            }
+        } catch (Throwable ignored) {
+        }
+        return new int[] {mx, my};
+    }
+
     private static void notifyPlayer(String text) {
+        System.out.println("[VisualMod] " + text);
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null) {
-            mc.player.sendSystemMessage(Component.literal(text));
+            mc.player.sendSystemMessage(Component.literal("[VisualMod] " + text));
         }
     }
 
@@ -203,6 +342,80 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
+    private static void toggleFullbright() {
+        fullbright = !fullbright;
+        applyFullbright(Minecraft.getInstance());
+        notifyPlayer("Full Bright -> " + (fullbright ? "ON" : "OFF"));
+    }
+
+    private static void toggleCustomHand() {
+        Minecraft mc = Minecraft.getInstance();
+        HumanoidArm next = mc.options.mainHand().get() == HumanoidArm.RIGHT
+            ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
+        mc.options.mainHand().set(next);
+        notifyPlayer("Custom Hand -> " + (next == HumanoidArm.LEFT ? "LEFT" : "RIGHT"));
+    }
+
+    private static void toggleHitbox() {
+        hitboxCustomizer = !hitboxCustomizer;
+        notifyPlayer("Hitbox Customizer -> " + (hitboxCustomizer ? "ON" : "OFF"));
+    }
+
+    private static void toggleZoom() {
+        zoomEnabled = !zoomEnabled;
+        applyZoom(Minecraft.getInstance());
+        notifyPlayer("Zoom -> " + (zoomEnabled ? "ON" : "OFF"));
+    }
+
+    private static void toggleHudMaster() {
+        hud = !hud;
+        notifyPlayer("HUD Master -> " + (hud ? "ON" : "OFF"));
+    }
+
+    private static void togglePills() {
+        showPills = !showPills;
+        notifyPlayer("Pills -> " + (showPills ? "ON" : "OFF"));
+    }
+
+    private static void toggleCompass() {
+        showCompass = !showCompass;
+        notifyPlayer("Compass -> " + (showCompass ? "ON" : "OFF"));
+    }
+
+    private static void toggleModules() {
+        showModules = !showModules;
+        notifyPlayer("Modules List -> " + (showModules ? "ON" : "OFF"));
+    }
+
+    private static void toggleArmor() {
+        showArmor = !showArmor;
+        notifyPlayer("Armor Durability -> " + (showArmor ? "ON" : "OFF"));
+    }
+
+    private static void toggleTargetHud() {
+        showTargetHud = !showTargetHud;
+        notifyPlayer("Target HUD -> " + (showTargetHud ? "ON" : "OFF"));
+    }
+
+    private static void resetHudOffsets() {
+        for (int[] v : offsets.values()) {
+            v[0] = 0;
+            v[1] = 0;
+        }
+        saveOffsets();
+        notifyPlayer("HUD offsets reset");
+    }
+
+    private static void disableAllVisuals() {
+        Minecraft mc = Minecraft.getInstance();
+        fullbright = false;
+        hitboxCustomizer = false;
+        zoomEnabled = false;
+        applyZoom(mc);
+        applyFullbright(mc);
+        notifyPlayer("All visuals disabled");
+    }
+
     private static void tick(Minecraft mc) {
         while (menuKey.consumeClick()) {
             openMenuNextTick = true;
@@ -216,6 +429,16 @@ public class VisualMod implements ClientModInitializer {
                 }
             }
         }
+
+        Object currentScreen = getCurrentScreen(mc);
+        boolean leftDown = isLeftMouseDown(mc);
+        if (currentScreen instanceof VisualMenuScreen menuScreen) {
+            if (leftDown && !leftMouseWasDown) {
+                int[] pos = getGuiMousePos(mc);
+                menuScreen.handleClickAt(pos[0], pos[1], 0);
+            }
+        }
+        leftMouseWasDown = leftDown;
 
         applyZoom(mc);
 
@@ -635,69 +858,21 @@ public class VisualMod implements ClientModInitializer {
             entries.clear();
             Minecraft mc = Minecraft.getInstance();
             if (tab == 0) {
-                entries.add(new ToggleEntry("Full Bright", fullbright, () -> {
-                    fullbright = !fullbright;
-                    applyFullbright(mc);
-                    notifyPlayer("Full Bright: " + (fullbright ? "ON" : "OFF"));
-                }));
+                entries.add(new ToggleEntry("Full Bright", fullbright, VisualMod::toggleFullbright));
                 entries.add(new ToggleEntry("Custom Hand",
-                    mc.options.mainHand().get() == HumanoidArm.LEFT, () -> {
-                    HumanoidArm next = mc.options.mainHand().get() == HumanoidArm.RIGHT
-                        ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
-                    mc.options.mainHand().set(next);
-                    notifyPlayer("Custom Hand: " + (next == HumanoidArm.LEFT ? "LEFT" : "RIGHT"));
-                }));
-                entries.add(new ToggleEntry("Hitbox Customizer", hitboxCustomizer, () -> {
-                    hitboxCustomizer = !hitboxCustomizer;
-                    notifyPlayer("Hitbox Customizer: " + (hitboxCustomizer ? "ON" : "OFF"));
-                }));
-                entries.add(new ToggleEntry("Zoom", zoomEnabled, () -> {
-                    zoomEnabled = !zoomEnabled;
-                    applyZoom(mc);
-                    notifyPlayer("Zoom: " + (zoomEnabled ? "ON" : "OFF"));
-                }));
+                    mc.options.mainHand().get() == HumanoidArm.LEFT, VisualMod::toggleCustomHand));
+                entries.add(new ToggleEntry("Hitbox Customizer", hitboxCustomizer, VisualMod::toggleHitbox));
+                entries.add(new ToggleEntry("Zoom", zoomEnabled, VisualMod::toggleZoom));
             } else if (tab == 1) {
-                entries.add(new ToggleEntry("HUD Master", hud, () -> {
-                    hud = !hud;
-                    notifyPlayer("HUD Master: " + (hud ? "ON" : "OFF"));
-                }));
-                entries.add(new ToggleEntry("Pills (FPS / Coords)", showPills, () -> {
-                    showPills = !showPills;
-                    notifyPlayer("Pills: " + (showPills ? "ON" : "OFF"));
-                }));
-                entries.add(new ToggleEntry("Compass", showCompass, () -> {
-                    showCompass = !showCompass;
-                    notifyPlayer("Compass: " + (showCompass ? "ON" : "OFF"));
-                }));
-                entries.add(new ToggleEntry("Modules List", showModules, () -> {
-                    showModules = !showModules;
-                    notifyPlayer("Modules List: " + (showModules ? "ON" : "OFF"));
-                }));
-                entries.add(new ToggleEntry("Armor Durability", showArmor, () -> {
-                    showArmor = !showArmor;
-                    notifyPlayer("Armor Durability: " + (showArmor ? "ON" : "OFF"));
-                }));
-                entries.add(new ToggleEntry("Target HUD", showTargetHud, () -> {
-                    showTargetHud = !showTargetHud;
-                    notifyPlayer("Target HUD: " + (showTargetHud ? "ON" : "OFF"));
-                }));
+                entries.add(new ToggleEntry("HUD Master", hud, VisualMod::toggleHudMaster));
+                entries.add(new ToggleEntry("Pills (FPS / Coords)", showPills, VisualMod::togglePills));
+                entries.add(new ToggleEntry("Compass", showCompass, VisualMod::toggleCompass));
+                entries.add(new ToggleEntry("Modules List", showModules, VisualMod::toggleModules));
+                entries.add(new ToggleEntry("Armor Durability", showArmor, VisualMod::toggleArmor));
+                entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud));
             } else {
-                entries.add(new ToggleEntry("Reset HUD Offsets", false, () -> {
-                    for (int[] v : offsets.values()) {
-                        v[0] = 0;
-                        v[1] = 0;
-                    }
-                    saveOffsets();
-                    notifyPlayer("HUD offsets reset");
-                }));
-                entries.add(new ToggleEntry("Disable All Visuals", false, () -> {
-                    fullbright = false;
-                    hitboxCustomizer = false;
-                    zoomEnabled = false;
-                    applyZoom(mc);
-                    applyFullbright(mc);
-                    notifyPlayer("All visuals disabled");
-                }));
+                entries.add(new ToggleEntry("Reset HUD Offsets", false, VisualMod::resetHudOffsets));
+                entries.add(new ToggleEntry("Disable All Visuals", false, VisualMod::disableAllVisuals));
             }
         }
 
@@ -799,26 +974,8 @@ public class VisualMod implements ClientModInitializer {
                 if (mx >= entry.x && mx <= entry.x + entry.w
                     && my >= entry.y && my <= entry.y + entry.h) {
                     entry.onToggle.run();
+                    rebuildEntries();
                     return true;
-                }
-            }
-            return false;
-        }
-
-        @Override
-        public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-            if (event != null) {
-                try {
-                    Method xm = event.getClass().getMethod("x");
-                    Method ym = event.getClass().getMethod("y");
-                    Method bm = event.getClass().getMethod("button");
-                    double x = ((Number) xm.invoke(event)).doubleValue();
-                    double y = ((Number) ym.invoke(event)).doubleValue();
-                    int b = ((Number) bm.invoke(event)).intValue();
-                    if (handleClickAt(x, y, b)) {
-                        return true;
-                    }
-                } catch (Throwable ignored) {
                 }
             }
             return false;
