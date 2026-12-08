@@ -366,4 +366,66 @@ public class VisualMod implements ClientModInitializer {
             int max = Math.max(1, s.getMaxDamage());
             int left = Math.max(0, max - s.getDamageValue());
             int pct = (int) Math.round(100.0 * left / max);
-            int color = pct > 50 ? GREEN : (pct > 25 ?
+            int color = pct > 50 ? GREEN : (pct > 25 ? YELLOW : RED);
+
+            int ry = y + 6 + r * rowH;
+            g.text(font, labels[i], x + 8, ry, a(GRAY), true);
+
+            int bx = x + 8 + labelW;
+            g.fill(bx, ry + 2, bx + barW, ry + 7, a(0x66FFFFFF));
+            g.fill(bx, ry + 2, bx + Math.max(1, barW * pct / 100), ry + 7, a(color));
+
+            g.text(font, pct + "%", bx + barW + 6, ry, a(color), true);
+        }
+    }
+
+    // ------------------------------------------------------------------ помощники
+
+    /** Прямоугольник со скруглёнными углами радиуса r. */
+    private static void roundRect(GuiGraphicsExtractor g, int x, int y, int w, int h, int r, int color) {
+        for (int dy = 0; dy < h; dy++) {
+            int inset = 0;
+            if (dy < r) {
+                double d = r - dy - 0.5;
+                inset = (int) Math.round(r - Math.sqrt(Math.max(0.0, (double) r * r - d * d)));
+            } else if (dy >= h - r) {
+                double d = dy - (h - r) + 0.5;
+                inset = (int) Math.round(r - Math.sqrt(Math.max(0.0, (double) r * r - d * d)));
+            }
+            g.fill(x + inset, y + dy, x + w - inset, y + dy + 1, color);
+        }
+    }
+
+    /** Тёмная панель со скруглёнными углами и цветной полоской слева. */
+    private static void panel(GuiGraphicsExtractor g, int x, int y, int w, int h, int accent) {
+        g.fill(x + 1, y, x + w - 1, y + h, a(PANEL_BG));
+        g.fill(x, y + 1, x + w, y + h - 1, a(PANEL_BG));
+        g.fill(x, y + 1, x + 2, y + h - 1, a(accent));
+    }
+
+    /** Применяет к цвету общую прозрачность HUD (для плавного появления). */
+    private static int a(int argb) {
+        int alpha = (int) (((argb >>> 24) & 0xFF) * hudAlpha * extraAlpha);
+        return (alpha << 24) | (argb & 0xFFFFFF);
+    }
+
+    /** Пульсирующий цвет между двумя акцентами. */
+    private static int pulse(double phase) {
+        double t = 0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 600.0 + phase);
+        return lerp(ACCENT_A, ACCENT_B, t);
+    }
+
+    private static int lerp(int c1, int c2, double t) {
+        int r1 = (c1 >> 16) & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = c1 & 0xFF;
+        int r2 = (c2 >> 16) & 0xFF, g2 = (c2 >> 8) & 0xFF, b2 = c2 & 0xFF;
+        int r = (int) (r1 + (r2 - r1) * t);
+        int gr = (int) (g1 + (g2 - g1) * t);
+        int b = (int) (b1 + (b2 - b1) * t);
+        return 0xFF000000 | (r << 16) | (gr << 8) | b;
+    }
+
+    private static String capitalize(String s) {
+        if (s == null || s.isEmpty()) return s;
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+}
