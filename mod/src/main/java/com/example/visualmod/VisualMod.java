@@ -6,8 +6,6 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
-import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -20,87 +18,39 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.HumanoidArm;
-import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.Vec3;
-import org.joml.Matrix4f;
-import org.joml.Vector4f;
 
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.LocalTime;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Properties;
+import java.util.function.BooleanSupplier;
 
 /**
- * Визуальный мод с меню (Правый Shift), фулбрайтом (B), зумом (C), HUD (V), сменой руки (H).
+ * Визуальный мод: фулбрайт (B), зум (C), HUD (V), смена руки (H), меню (Правый Shift).
  */
 public class VisualMod implements ClientModInitializer {
     private static final int ZOOM_FOV = 30;
-    private static final double TARGET_BOX_RANGE = 6.0;
 
-    // Цвета (ARGB)
     private static final int PANEL_BG = 0xB0121218;
     private static final int MENU_BG = 0xF2121218;
     private static final int CARD_BG = 0xFF1A1922;
     private static final int CARD_BORDER = 0xFF282634;
-    private static final int TOGGLE_ON_TRACK = 0xFF6D28D9;
-    private static final int TOGGLE_ON_KNOB = 0xFFA855F7;
-    private static final int TOGGLE_OFF_TRACK = 0xFF2D2B38;
-    private static final int TOGGLE_OFF_KNOB = 0xFF6B687B;
-    private static final int ACCENT_A = 0xFFA855F7; // фиолетовый
-    private static final int ACCENT_B = 0xFF22D3EE; // бирюзовый
+    private static final int ON_TRACK = 0xFF6D28D9;
+    private static final int ON_KNOB = 0xFFA855F7;
+    private static final int OFF_TRACK = 0xFF2D2B38;
+    private static final int OFF_KNOB = 0xFF6B687B;
+    private static final int ACCENT_A = 0xFFA855F7;
+    private static final int ACCENT_B = 0xFF22D3EE;
     private static final int WHITE = 0xFFFFFFFF;
     private static final int GRAY = 0xFF9CA3AF;
-    private static final int GREEN = 0xFF4ADE80;
-    private static final int YELLOW = 0xFFFACC15;
-    private static final int RED = 0xFFF87171;
 
     private static boolean fullbright = false;
     private static boolean hud = true;
     private static boolean zooming = false;
-    private static boolean hitboxCustomizer = true;
     private static boolean scopeOverlay = true;
-    private static boolean showPills = true;
-    private static boolean showCompass = true;
-    private static boolean showModules = true;
-    private static boolean showArmor = true;
-    private static boolean showTargetHud = true;
-
     private static int savedFov = 70;
-    private static double hudAlpha = 1.0;
-    private static double extraAlpha = 1.0;
-    private static double scopeAlpha = 0.0;
-    private static boolean openMenuNextTick = false;
-
-    // Информация о существе под прицелом
-    private static LivingEntity targetEntity = null;
-    private static LivingEntity shownFor = null;
-    private static long targetSeenAt = 0;
-    private static double targetAlpha = 0.0;
-    private static double shownHealth = 0.0;
-
-    // Квадрат цели при подходе
-    private static LivingEntity nearbyTarget = null;
-    private static double boxAlpha = 0.0;
-
-    // Смещения элементов HUD
-    private static final Map<String, int[]> offsets = new LinkedHashMap<>();
-    private static final Map<String, int[]> bounds = new HashMap<>();
 
     private static KeyMapping fullbrightKey;
     private static KeyMapping zoomKey;
@@ -108,18 +58,8 @@ public class VisualMod implements ClientModInitializer {
     private static KeyMapping handsKey;
     private static KeyMapping menuKey;
 
-    static {
-        offsets.put("pills", new int[] {0, 0});
-        offsets.put("compass", new int[] {0, 0});
-        offsets.put("modules", new int[] {0, 0});
-        offsets.put("armor", new int[] {0, 0});
-        offsets.put("target", new int[] {0, 0});
-    }
-
     @Override
     public void onInitializeClient() {
-        loadOffsets();
-
         KeyMapping.Category category =
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("visualmod", "main"));
 
@@ -142,6 +82,8 @@ public class VisualMod implements ClientModInitializer {
             VisualMod::extractHud);
     }
 
+    // ------------------------------------------------------------ действия
+
     private static void say(String text) {
         LocalPlayer p = Minecraft.getInstance().player;
         if (p != null) p.sendSystemMessage(Component.literal(text));
@@ -151,47 +93,31 @@ public class VisualMod implements ClientModInitializer {
         return v ? "ON" : "OFF";
     }
 
-    // ------------------------------------------------------------------ экраны
-
-    /** В 26.2+ setScreen находится в объекте Minecraft.gui, раньше был в самом Minecraft. */
-    private static Object guiOf(Minecraft mc) {
-        try {
-            return Minecraft.class.getField("gui").get(mc);
-        } catch (Throwable t) {
-            return null;
+    private static void toggleFullbright(Minecraft mc) {
+        fullbright = !fullbright;
+        if (!fullbright && mc.player != null) {
+            mc.player.removeEffect(MobEffects.NIGHT_VISION);
         }
+        say("Fullbright: " + onOff(fullbright));
     }
 
-    private static Object[] screenHolders(Minecraft mc) {
-        Object gui = guiOf(mc);
-        return gui != null ? new Object[] {gui, mc} : new Object[] {mc};
+    private static void toggleHand(Minecraft mc) {
+        HumanoidArm next = mc.options.mainHand().get() == HumanoidArm.RIGHT
+            ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
+        mc.options.mainHand().set(next);
+        say("Main hand: " + (next == HumanoidArm.LEFT ? "LEFT" : "RIGHT"));
     }
 
-    private static Object getCurrentScreen(Minecraft mc) {
-        for (Object holder : screenHolders(mc)) {
-            try {
-                for (String name : new String[] {"screen", "currentScreen"}) {
-                    try {
-                        Method m = holder.getClass().getMethod(name);
-                        if (m.getParameterCount() == 0) {
-                            return m.invoke(holder);
-                        }
-                    } catch (NoSuchMethodException ignored) {
-                    }
-                }
-                for (Field f : holder.getClass().getFields()) {
-                    if (Screen.class.isAssignableFrom(f.getType())) {
-                        return f.get(holder);
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
-    }
-
+    /** setScreen в 26.2+ лежит в Minecraft.gui, раньше был в Minecraft: ищем в обоих местах. */
     private static boolean openScreen(Minecraft mc, Screen screen) {
-        for (Object holder : screenHolders(mc)) {
+        List<Object> holders = new ArrayList<>();
+        try {
+            holders.add(Minecraft.class.getField("gui").get(mc));
+        } catch (Throwable ignored) {
+        }
+        holders.add(mc);
+        for (Object holder : holders) {
+            if (holder == null) continue;
             for (Method m : holder.getClass().getMethods()) {
                 if (m.getName().equals("setScreen") && m.getParameterCount() == 1
                     && m.getParameterTypes()[0].isAssignableFrom(screen.getClass())) {
@@ -206,21 +132,11 @@ public class VisualMod implements ClientModInitializer {
         return false;
     }
 
-    // ------------------------------------------------------------------ логика
+    // ------------------------------------------------------------ тик
 
     private static void tick(Minecraft mc) {
-        if (openMenuNextTick) {
-            openMenuNextTick = false;
-            if (mc.player != null && getCurrentScreen(mc) == null) {
-                if (!openScreen(mc, new VisualMenuScreen())) {
-                    mc.player.sendSystemMessage(Component.literal("Menu: setScreen not found"));
-                }
-            }
-        }
-
         LocalPlayer player = mc.player;
 
-        // Зум: временно уменьшаем FOV, пока зажата клавиша
         boolean zoomDown = player != null && zoomKey.isDown();
         if (zoomDown && !zooming) {
             savedFov = mc.options.fov().get();
@@ -233,51 +149,20 @@ public class VisualMod implements ClientModInitializer {
 
         if (player == null) return;
 
-        // Поиск ближайшей живой цели при подходе ближе TARGET_BOX_RANGE
-        LivingEntity closest = null;
-        double closestDist = TARGET_BOX_RANGE;
-        if (hitboxCustomizer && mc.level != null) {
-            AABB area = player.getBoundingBox().inflate(TARGET_BOX_RANGE);
-            for (Entity entity : mc.level.getEntities(player, area,
-                e -> e instanceof LivingEntity living && living.isAlive() && e != player)) {
-                double d = player.distanceTo(entity);
-                if (d <= closestDist) {
-                    closestDist = d;
-                    closest = (LivingEntity) entity;
-                }
+        while (menuKey.consumeClick()) {
+            if (!openScreen(mc, new MenuScreen())) {
+                say("Menu: setScreen not found");
             }
         }
-        nearbyTarget = closest;
-
-        // Существо, на которое сейчас наведён прицел (в обычной дальности игры)
-        Entity picked = mc.crosshairPickEntity;
-        if (picked instanceof LivingEntity living && living != player && living.isAlive()) {
-            targetEntity = living;
-            targetSeenAt = System.currentTimeMillis();
-        }
-
-        while (menuKey.consumeClick()) {
-            openMenuNextTick = true;
-        }
-
         while (hudKey.consumeClick()) {
             hud = !hud;
             say("HUD: " + onOff(hud));
         }
-
         while (handsKey.consumeClick()) {
-            HumanoidArm next = mc.options.mainHand().get() == HumanoidArm.RIGHT
-                ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
-            mc.options.mainHand().set(next);
-            say("Main hand: " + (next == HumanoidArm.LEFT ? "LEFT" : "RIGHT"));
+            toggleHand(mc);
         }
-
         while (fullbrightKey.consumeClick()) {
-            fullbright = !fullbright;
-            if (!fullbright) {
-                player.removeEffect(MobEffects.NIGHT_VISION);
-            }
-            say("Fullbright: " + onOff(fullbright));
+            toggleFullbright(mc);
         }
 
         if (fullbright) {
@@ -285,49 +170,85 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ HUD
+    // ------------------------------------------------------------ HUD
 
     private static void extractHud(GuiGraphicsExtractor g, DeltaTracker tickCounter) {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer p = mc.player;
         if (p == null) return;
 
-        // Прицельная рамка при зуме (не зависит от главного переключателя HUD)
         drawScope(g, mc);
+        if (!hud) return;
 
-        // Плавное появление и исчезновение
-        hudAlpha += ((hud ? 1.0 : 0.0) - hudAlpha) * 0.18;
-        if (hudAlpha < 0.03) return;
+        Font font = mc.font;
+        LocalTime now = LocalTime.now();
 
-        bounds.clear();
-        drawTargetBox(g, mc, p, tickCounter);
-        if (showPills) drawPills(g, mc, p);
-        if (showCompass) drawCompass(g, mc, p);
-        if (showModules) drawModules(g, mc);
-        if (showArmor) drawArmor(g, mc, p);
-        if (showTargetHud) drawTarget(g, mc);
+        drawPill(g, font, 6, 6, true,
+            p.getName().getString(), mc.getFps() + " FPS");
+        drawPill(g, font, 6, 26, false,
+            String.format(Locale.ROOT, "%.0f  %.0f  %.0f", p.getX(), p.getY(), p.getZ()),
+            capitalize(p.getDirection().getName()),
+            String.format(Locale.ROOT, "%02d:%02d", now.getHour(), now.getMinute()));
+
+        int y = 46;
+        if (fullbright) {
+            drawPill(g, font, 6, y, false, "Fullbright");
+            y += 20;
+        }
+        if (zooming) {
+            drawPill(g, font, 6, y, false, "Zoom");
+        }
     }
 
-    private static int[] off(String id) {
-        return offsets.computeIfAbsent(id, k -> new int[] {0, 0});
+    /** Таблетка с текстом, разделённым вертикальными чертами. */
+    private static void drawPill(GuiGraphicsExtractor g, Font font, int x, int y, boolean icon, String... parts) {
+        int h = 16;
+        int pad = 8;
+        int gap = 6;
+
+        int w = pad * 2;
+        if (icon) w += 7 + gap;
+        for (int i = 0; i < parts.length; i++) {
+            w += font.width(parts[i]);
+            if (i < parts.length - 1) w += gap + 1 + gap;
+        }
+
+        roundRect(g, x, y, w, h, h / 2, PANEL_BG);
+
+        int cx = x + pad;
+        if (icon) {
+            int accent = pulse(0);
+            for (int row = 0; row < 7; row++) {
+                int half = 3 - Math.abs(row - 3);
+                g.fill(cx + 3 - half, y + 4 + row, cx + 3 + half + 1, y + 5 + row, accent);
+            }
+            cx += 7 + gap;
+        }
+        for (int i = 0; i < parts.length; i++) {
+            g.text(font, parts[i], cx, y + 4, WHITE, true);
+            cx += font.width(parts[i]);
+            if (i < parts.length - 1) {
+                cx += gap;
+                g.fill(cx, y + 4, cx + 1, y + h - 4, 0x40FFFFFF);
+                cx += 1 + gap;
+            }
+        }
     }
 
-    private static void recordBounds(String id, int x, int y, int w, int h) {
-        bounds.put(id, new int[] {x, y, w, h});
+    private static void drawPill(GuiGraphicsExtractor g, Font font, int x, int y, boolean icon, String single) {
+        drawPill(g, font, x, y, icon, new String[] {single});
     }
 
     /** Чёрная рамка с круглым вырезом и перекрестием, пока зажат зум. */
     private static void drawScope(GuiGraphicsExtractor g, Minecraft mc) {
-        boolean on = scopeOverlay && zooming;
-        scopeAlpha += ((on ? 1.0 : 0.0) - scopeAlpha) * 0.25;
-        if (scopeAlpha < 0.03) return;
+        if (!(scopeOverlay && zooming)) return;
 
         int sw = mc.getWindow().getGuiScaledWidth();
         int sh = mc.getWindow().getGuiScaledHeight();
         int cx = sw / 2;
         int cy = sh / 2;
         double radius = Math.min(sw, sh) * 0.46;
-        int black = ((int) (0xE0 * scopeAlpha) << 24);
+        int black = 0xE0000000;
 
         for (int y = 0; y < sh; y++) {
             double dy = y - cy;
@@ -340,356 +261,146 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        int line = ((int) (0x99 * scopeAlpha) << 24);
         int r = (int) radius;
+        int line = 0x99000000;
         g.fill(cx - r, cy, cx - 6, cy + 1, line);
         g.fill(cx + 6, cy, cx + r, cy + 1, line);
         g.fill(cx, cy - r, cx + 1, cy - 6, line);
         g.fill(cx, cy + 6, cx + 1, cy + r, line);
-        int dot = ((int) (0xFF * scopeAlpha) << 24) | (pulse(0) & 0xFFFFFF);
-        g.fill(cx, cy, cx + 1, cy + 1, dot);
     }
 
-    /** Квадрат вокруг цели при подходе ближе TARGET_BOX_RANGE. */
-    private static void drawTargetBox(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p, DeltaTracker tickCounter) {
-        boolean showBox = hitboxCustomizer && nearbyTarget != null && nearbyTarget.isAlive()
-            && p.distanceTo(nearbyTarget) <= TARGET_BOX_RANGE;
-        boxAlpha += ((showBox ? 1.0 : 0.0) - boxAlpha) * 0.2;
-        if (boxAlpha < 0.03 || nearbyTarget == null) return;
+    // ------------------------------------------------------------ меню
 
-        float pt = tickCounter.getGameTimeDeltaPartialTick(true);
-        double ex = nearbyTarget.xo + (nearbyTarget.getX() - nearbyTarget.xo) * pt;
-        double ey = nearbyTarget.yo + (nearbyTarget.getY() - nearbyTarget.yo) * pt;
-        double ez = nearbyTarget.zo + (nearbyTarget.getZ() - nearbyTarget.zo) * pt;
+    private static final class MenuScreen extends Screen {
+        private final List<Entry> entries = new ArrayList<>();
 
-        double halfW = nearbyTarget.getBbWidth() * 0.5 + 0.15;
-        double height = nearbyTarget.getBbHeight() + 0.2;
-
-        Vec3[] corners = new Vec3[] {
-            new Vec3(ex - halfW, ey, ez - halfW),
-            new Vec3(ex + halfW, ey, ez - halfW),
-            new Vec3(ex - halfW, ey + height, ez - halfW),
-            new Vec3(ex + halfW, ey + height, ez - halfW),
-            new Vec3(ex - halfW, ey, ez + halfW),
-            new Vec3(ex + halfW, ey, ez + halfW),
-            new Vec3(ex - halfW, ey + height, ez + halfW),
-            new Vec3(ex + halfW, ey + height, ez + halfW)
-        };
-
-        Camera cam = mc.gameRenderer.mainCamera();
-        Vec3 camPos = cam.position();
-
-        int sw = mc.getWindow().getGuiScaledWidth();
-        int sh = mc.getWindow().getGuiScaledHeight();
-
-        double fovRad = Math.toRadians(mc.options.fov().get());
-        double aspect = (double) sw / Math.max(1, sh);
-        Matrix4f mvp = new Matrix4f()
-            .perspective((float) fovRad, (float) aspect, 0.05f, 1000.0f)
-            .rotateX((float) Math.toRadians(cam.xRot()))
-            .rotateY((float) Math.toRadians(cam.yRot() + 180.0f));
-
-        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE;
-        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE;
-        int projected = 0;
-
-        for (Vec3 c : corners) {
-            Vector4f v = new Vector4f(
-                (float) (c.x - camPos.x),
-                (float) (c.y - camPos.y),
-                (float) (c.z - camPos.z),
-                1.0f
-            );
-            v.mul(mvp);
-            if (v.w <= 0.001f) continue;
-            float nx = v.x / v.w;
-            float ny = v.y / v.w;
-            int sx = (int) ((nx * 0.5f + 0.5f) * sw);
-            int sy = (int) ((-ny * 0.5f + 0.5f) * sh);
-            minX = Math.min(minX, sx);
-            minY = Math.min(minY, sy);
-            maxX = Math.max(maxX, sx);
-            maxY = Math.max(maxY, sy);
-            projected++;
+        private MenuScreen() {
+            super(Component.literal("Visuals"));
+            Minecraft mc = Minecraft.getInstance();
+            entries.add(new Entry("Full Bright", () -> fullbright,
+                () -> toggleFullbright(mc)));
+            entries.add(new Entry("Custom Hand",
+                () -> mc.options.mainHand().get() == HumanoidArm.LEFT,
+                () -> toggleHand(mc)));
+            entries.add(new Entry("Scope Overlay", () -> scopeOverlay, () -> {
+                scopeOverlay = !scopeOverlay;
+                say("Scope Overlay: " + onOff(scopeOverlay));
+            }));
+            entries.add(new Entry("HUD", () -> hud, () -> {
+                hud = !hud;
+                say("HUD: " + onOff(hud));
+            }));
         }
 
-        if (projected < 2) return;
-
-        int boxW = Math.max(8, maxX - minX);
-        int boxH = Math.max(8, maxY - minY);
-        int side = Math.max(boxW, boxH);
-        int cx = (minX + maxX) / 2;
-        int cy = (minY + maxY) / 2;
-
-        int left = cx - side / 2;
-        int top = cy - side / 2;
-        int right = left + side;
-        int bottom = top + side;
-
-        extraAlpha = boxAlpha;
-        try {
-            int accent = pulse(0);
-            int borderCol = a((0xD0 << 24) | (accent & 0xFFFFFF));
-            int fillCol = a(0x22A855F7);
-
-            g.fill(left, top, right, bottom, fillCol);
-            g.fill(left - 1, top - 1, right + 1, top + 1, borderCol);
-            g.fill(left - 1, bottom - 1, right + 1, bottom + 1, borderCol);
-            g.fill(left - 1, top - 1, left + 1, bottom + 1, borderCol);
-            g.fill(right - 1, top - 1, right + 1, bottom + 1, borderCol);
-        } finally {
-            extraAlpha = 1.0;
-        }
-    }
-
-    /** Две таблетки слева сверху: ник | пинг | FPS и координаты | направление | время. */
-    private static void drawPills(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
-        Font font = mc.font;
-        int fps = mc.getFps();
-
-        int ping = 0;
-        var conn = mc.getConnection();
-        if (conn != null) {
-            var info = conn.getPlayerInfo(p.getUUID());
-            if (info != null) ping = info.getLatency();
-        }
-        int pingColor = ping < 60 ? GREEN : (ping < 150 ? YELLOW : RED);
-
-        int[] o = off("pills");
-        int x1 = 6 + o[0];
-        int y1 = 6 + o[1];
-        int x2 = 6 + o[0];
-        int y2 = 26 + o[1];
-
-        int w1 = drawPill(g, font, x1, y1, true,
-            new String[] {p.getName().getString(), String.valueOf(ping), String.valueOf(fps)},
-            new String[] {"", "ms", "FPS"},
-            new int[] {WHITE, pingColor, WHITE});
-
-        LocalTime now = LocalTime.now();
-        int w2 = drawPill(g, font, x2, y2, false,
-            new String[] {
-                String.format(Locale.ROOT, "%.0f  %.0f  %.0f", p.getX(), p.getY(), p.getZ()),
-                capitalize(p.getDirection().getName()),
-                String.format(Locale.ROOT, "%02d:%02d", now.getHour(), now.getMinute())
-            },
-            new String[] {"", "", ""},
-            new int[] {WHITE, pulse(1), GRAY});
-
-        recordBounds("pills", Math.min(x1, x2), Math.min(y1, y2), Math.max(w1, w2), (y2 + 16) - y1);
-    }
-
-    private static int drawPill(GuiGraphicsExtractor g, Font font, int x, int y, boolean icon,
-                                String[] values, String[] units, int[] colors) {
-        int h = 16;
-        int pad = 8;
-        int gap = 6;
-        int n = values.length;
-
-        int w = pad * 2;
-        if (icon) w += 7 + gap;
-        for (int i = 0; i < n; i++) {
-            w += font.width(values[i]);
-            if (!units[i].isEmpty()) w += font.width(" " + units[i]);
-            if (i < n - 1) w += gap + 1 + gap;
+        @Override
+        public boolean isPauseScreen() {
+            return false;
         }
 
-        roundRect(g, x, y, w, h, h / 2, a(PANEL_BG));
+        @Override
+        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+            super.extractRenderState(g, mouseX, mouseY, delta);
 
-        int cx = x + pad;
-        int ty = y + 4;
+            int panelW = Math.min(width - 24, 420);
+            int panelH = 150;
+            int px = (width - panelW) / 2;
+            int py = (height - panelH) / 2;
 
-        if (icon) {
-            int accent = pulse(0);
-            for (int row = 0; row < 7; row++) {
-                int half = 3 - Math.abs(row - 3);
-                g.fill(cx + 3 - half, y + 4 + row, cx + 3 + half + 1, y + 5 + row, a(accent));
+            roundRect(g, px, py, panelW, panelH, 8, MENU_BG);
+            g.fill(px + 1, py, px + panelW - 1, py + 1, CARD_BORDER);
+
+            g.text(font, "Visuals", px + 16, py + 12, WHITE, false);
+            g.fill(px + 16, py + 24, px + 16 + font.width("Visuals"), py + 25, ON_KNOB);
+
+            int gap = 10;
+            int cardW = (panelW - 32 - gap) / 2;
+            int cardH = 28;
+
+            for (int i = 0; i < entries.size(); i++) {
+                Entry e = entries.get(i);
+                e.x = px + 16 + (i % 2) * (cardW + gap);
+                e.y = py + 36 + (i / 2) * (cardH + gap);
+                e.w = cardW;
+                e.h = cardH;
+
+                boolean on = e.state.getAsBoolean();
+                boolean hovered = mouseX >= e.x && mouseX <= e.x + e.w
+                    && mouseY >= e.y && mouseY <= e.y + e.h;
+
+                roundRect(g, e.x, e.y, e.w, e.h, 6, CARD_BG);
+                if (hovered || on) {
+                    g.fill(e.x + 1, e.y, e.x + e.w - 1, e.y + 1, CARD_BORDER);
+                }
+                g.text(font, e.title, e.x + 12, e.y + 10, (on || hovered) ? WHITE : GRAY, false);
+
+                int swW = 24;
+                int swH = 12;
+                int swX = e.x + e.w - 30;
+                int swY = e.y + (e.h - swH) / 2;
+                roundRect(g, swX, swY, swW, swH, swH / 2, on ? ON_TRACK : OFF_TRACK);
+                int knobX = on ? (swX + swW - swH + 1) : (swX + 1);
+                roundRect(g, knobX, swY + 1, swH - 2, swH - 2, (swH - 2) / 2, on ? ON_KNOB : OFF_KNOB);
             }
-            cx += 7 + gap;
+
+            g.text(font, "ESC - close", px + 16, py + panelH - 16, GRAY, false);
         }
 
-        for (int i = 0; i < n; i++) {
-            g.text(font, values[i], cx, ty, a(colors[i]), true);
-            cx += font.width(values[i]);
-            if (!units[i].isEmpty()) {
-                String u = " " + units[i];
-                g.text(font, u, cx, ty, a(GRAY), true);
-                cx += font.width(u);
+        @Override
+        public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+            int mx = (int) event.x();
+            int my = (int) event.y();
+            if (event.button() == 0) {
+                for (Entry e : entries) {
+                    if (mx >= e.x && mx <= e.x + e.w && my >= e.y && my <= e.y + e.h) {
+                        e.action.run();
+                        return true;
+                    }
+                }
             }
-            if (i < n - 1) {
-                cx += gap;
-                g.fill(cx, y + 4, cx + 1, y + h - 4, a(0x40FFFFFF));
-                cx += 1 + gap;
+            return super.mouseClicked(event, doubleClick);
+        }
+
+        private static final class Entry {
+            final String title;
+            final BooleanSupplier state;
+            final Runnable action;
+            int x, y, w, h;
+
+            Entry(String title, BooleanSupplier state, Runnable action) {
+                this.title = title;
+                this.state = state;
+                this.action = action;
             }
         }
-        return w;
     }
 
-    /** Панель с именем и здоровьем существа под прицелом. */
-    private static void drawTarget(GuiGraphicsExtractor g, Minecraft mc) {
-        long since = System.currentTimeMillis() - targetSeenAt;
-        boolean show = targetEntity != null && targetEntity.isAlive() && since < 2000;
-        targetAlpha += ((show ? 1.0 : 0.0) - targetAlpha) * 0.2;
-        if (targetAlpha < 0.03 || targetEntity == null) return;
+    // ------------------------------------------------------------ помощники
 
-        LivingEntity e = targetEntity;
-        Font font = mc.font;
-
-        double max = Math.max(1.0, e.getMaxHealth());
-        double hp = Math.max(0.0, e.getHealth());
-        if (shownFor != e) {
-            shownFor = e;
-            shownHealth = hp;
-        }
-        shownHealth += (hp - shownHealth) * 0.15;
-        double frac = Math.max(0.0, Math.min(1.0, shownHealth / max));
-
-        String name = e.getName().getString();
-        String tag = (e instanceof Player) ? "Player" : "Mob";
-        String hpText = String.format(Locale.ROOT, "%.1f/%.0f", hp, max);
-
-        int w = Math.max(120, 22 + font.width(name) + 10 + font.width(tag) + 8);
-        int h = 38;
-        int[] o = off("target");
-        int x = mc.getWindow().getGuiScaledWidth() / 2 + 18 + o[0];
-        int y = mc.getWindow().getGuiScaledHeight() / 2 + 18 + o[1];
-
-        recordBounds("target", x, y, w, h);
-
-        extraAlpha = targetAlpha;
-        try {
-            roundRect(g, x, y, w, h, 4, a(PANEL_BG));
-
-            int accent = pulse(0);
-            roundRect(g, x + 6, y + 8, 14, 14, 3, a(accent));
-            String letter = name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase();
-            g.text(font, letter, x + 13 - font.width(letter) / 2, y + 11, a(0xFF121218), false);
-
-            g.text(font, name, x + 26, y + 6, a(WHITE), true);
-            g.text(font, tag, x + w - 8 - font.width(tag), y + 6, a(RED), true);
-
-            int bx = x + 26;
-            int bw = w - 26 - 8;
-            int by = y + 19;
-            g.fill(bx, by, bx + bw, by + 5, a(0x44FFFFFF));
-            int fillW = Math.max(frac > 0 ? 1 : 0, (int) (bw * frac));
-            g.fill(bx, by, bx + fillW, by + 5, a(pulse(1)));
-
-            g.text(font, hpText, bx, y + 27, a(GRAY), true);
-        } finally {
-            extraAlpha = 1.0;
+    private static void roundRect(GuiGraphicsExtractor g, int x, int y, int w, int h, int r, int color) {
+        for (int dy = 0; dy < h; dy++) {
+            int inset = 0;
+            if (dy < r) {
+                double d = r - dy - 0.5;
+                inset = (int) Math.round(r - Math.sqrt(Math.max(0.0, (double) r * r - d * d)));
+            } else if (dy >= h - r) {
+                double d = dy - (h - r) + 0.5;
+                inset = (int) Math.round(r - Math.sqrt(Math.max(0.0, (double) r * r - d * d)));
+            }
+            g.fill(x + inset, y + dy, x + w - inset, y + dy + 1, color);
         }
     }
 
-    private static void drawCompass(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
-        Font font = mc.font;
-        int[] o = off("compass");
-        int cx = mc.getWindow().getGuiScaledWidth() / 2 + o[0];
-        int w = 170;
-        int h = 16;
-        int x = cx - w / 2;
-        int y = 6 + o[1];
-
-        recordBounds("compass", x, y, w, h);
-        panel(g, x, y, w, h, pulse(2));
-
-        String[] names = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-        double heading = (((double) p.getYRot() + 180.0) % 360.0 + 360.0) % 360.0;
-        for (int i = 0; i < names.length; i++) {
-            double delta = ((i * 45.0 - heading + 540.0) % 360.0) - 180.0;
-            if (Math.abs(delta) > 70) continue;
-            int tx = cx + (int) (delta * 1.1);
-            String name = names[i];
-            int color = name.length() == 1 ? WHITE : GRAY;
-            if (Math.abs(delta) < 6) color = pulse(0);
-            g.text(font, name, tx - font.width(name) / 2, y + 4, a(color), true);
-        }
-        g.fill(cx - 1, y + h - 2, cx + 2, y + h - 1, a(pulse(0)));
+    private static int pulse(double phase) {
+        double t = 0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 600.0 + phase);
+        int r = (int) (((ACCENT_A >> 16) & 0xFF) + ((((ACCENT_B >> 16) & 0xFF) - ((ACCENT_A >> 16) & 0xFF)) * t));
+        int gr = (int) (((ACCENT_A >> 8) & 0xFF) + ((((ACCENT_B >> 8) & 0xFF) - ((ACCENT_A >> 8) & 0xFF)) * t));
+        int b = (int) ((ACCENT_A & 0xFF) + (((ACCENT_B & 0xFF) - (ACCENT_A & 0xFF)) * t));
+        return 0xFF000000 | (r << 16) | (gr << 8) | b;
     }
 
-    private static void drawModules(GuiGraphicsExtractor g, Minecraft mc) {
-        Font font = mc.font;
-        List<String> list = new ArrayList<>();
-        if (fullbright) list.add("Fullbright");
-        if (zooming) list.add("Zoom");
-        if (hitboxCustomizer) list.add("Hitbox");
-        list.add(mc.options.mainHand().get() == HumanoidArm.LEFT ? "Hand: Left" : "Hand: Right");
-        list.sort((s1, s2) -> Integer.compare(font.width(s2), font.width(s1)));
-
-        int[] o = off("modules");
-        int screenW = mc.getWindow().getGuiScaledWidth();
-        int startY = 6 + o[1];
-        int y = startY;
-        int minX = Integer.MAX_VALUE;
-        int maxX = Integer.MIN_VALUE;
-
-        for (int i = 0; i < list.size(); i++) {
-            String s = list.get(i);
-            int w = font.width(s) + 14;
-            int x = screenW - 6 - w + o[0];
-            minX = Math.min(minX, x);
-            maxX = Math.max(maxX, x + w);
-            panel(g, x, y, w, 14, pulse(i * 1.3));
-            g.text(font, s, x + 8, y + 3, a(WHITE), true);
-            y += 16;
-        }
-        if (!list.isEmpty()) {
-            recordBounds("modules", minX, startY, maxX - minX, (y - 2) - startY);
-        }
+    private static String capitalize(String s) {
+        if (s == null || s.isEmpty()) return s;
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
-
-    private static void drawArmor(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
-        Font font = mc.font;
-        String[] labels = {"HEL", "CHT", "LEG", "BTS", "HND"};
-        ItemStack[] stacks = {
-            p.getItemBySlot(EquipmentSlot.HEAD),
-            p.getItemBySlot(EquipmentSlot.CHEST),
-            p.getItemBySlot(EquipmentSlot.LEGS),
-            p.getItemBySlot(EquipmentSlot.FEET),
-            p.getMainHandItem()
-        };
-
-        List<Integer> rows = new ArrayList<>();
-        for (int i = 0; i < stacks.length; i++) {
-            ItemStack s = stacks[i];
-            if (!s.isEmpty() && s.isDamageableItem()) rows.add(i);
-        }
-        if (rows.isEmpty()) return;
-
-        int labelW = 26;
-        int barW = 44;
-        int pctW = font.width("100%");
-        int w = 8 + labelW + barW + 6 + pctW + 8;
-        int rowH = 11;
-        int h = 6 + rows.size() * rowH + 3;
-        int[] o = off("armor");
-        int x = mc.getWindow().getGuiScaledWidth() - w - 6 + o[0];
-        int y = mc.getWindow().getGuiScaledHeight() - h - 6 + o[1];
-
-        recordBounds("armor", x, y, w, h);
-        panel(g, x, y, w, h, pulse(4));
-
-        for (int r = 0; r < rows.size(); r++) {
-            int i = rows.get(r);
-            ItemStack s = stacks[i];
-            int max = Math.max(1, s.getMaxDamage());
-            int left = Math.max(0, max - s.getDamageValue());
-            int pct = (int) Math.round(100.0 * left / max);
-            int color = pct > 50 ? GREEN : (pct > 25 ? YELLOW : RED);
-
-            int ry = y + 6 + r * rowH;
-            g.text(font, labels[i], x + 8, ry, a(GRAY), true);
-
-            int bx = x + 8 + labelW;
-            g.fill(bx, ry + 2, bx + barW, ry + 7, a(0x66FFFFFF));
-            g.fill(bx, ry + 2, bx + Math.max(1, barW * pct / 100), ry + 7, a(color));
-
-            g.text(font, pct + "%", bx + barW + 6, ry, a(color), true);
-        }
-    }
-
-    // ------------------------------------------------------------------ меню
-
-    private static final class VisualMenuScreen extends Screen {
-        private int tab = 0; // 0 = Visuals, 1 = HUD, 2 = Unilites
-        private final
+}
+// END OF FILE
