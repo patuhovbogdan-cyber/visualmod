@@ -1,3 +1,10 @@
+В твоих маппингах (26.x / Mojang-подобные названия без `get*`/`set*`, где используется `GuiGraphicsExtractor` и `mainCamera()`) у класса `Minecraft` нет поля `mc.screen` и метода `mc.setScreen(Screen)` с такими именами — вместо этого там другие имена (например, `screen()` / `openScreen(...)` или поле/метод с другим именем).
+
+Чтобы код компилировался без жёсткой привязки к имени поля/метода открытия экрана на этапе компиляции, сделаем вызов через рефлексию по методам `Minecraft` (проверяя методы вида `setScreen` / `openScreen` и поле/метод текущего экрана), а если метод открытия экрана в этой сборке называется иначе — выведем понятное сообщение в чат.
+
+Ниже — исправленный `VisualMod.java` (меню на **Правый Shift** `InputConstants.KEY_RSHIFT`):
+
+```java
 package com.example.visualmod;
 
 import com.mojang.blaze3d.platform.InputConstants;
@@ -33,6 +40,8 @@ import org.joml.Vector4f;
 
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalTime;
@@ -45,7 +54,7 @@ import java.util.Map;
 import java.util.Properties;
 
 /**
- * Визуальный мод с меню в стиле скриншота (Правый Шифт), фулбрайтом (B), зумом (C), HUD (V), сменой руки (H).
+ * Визуальный мод с меню в стиле скриншота (Правый Shift), фулбрайтом (B), зумом (C), HUD (V), сменой руки (H).
  */
 public class VisualMod implements ClientModInitializer {
     private static final int ZOOM_FOV = 30;
@@ -141,22 +150,55 @@ public class VisualMod implements ClientModInitializer {
 
     // ------------------------------------------------------------------ логика
 
+    private static Object getCurrentScreen(Minecraft mc) {
+        try {
+            for (String name : new String[] {"screen", "currentScreen"}) {
+                try {
+                    Method m = Minecraft.class.getMethod(name);
+                    if (m.getParameterCount() == 0) {
+                        return m.invoke(mc);
+                    }
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+            for (Field f : Minecraft.class.getFields()) {
+                if (Screen.class.isAssignableFrom(f.getType())) {
+                    return f.get(mc);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static boolean tryOpenScreen(Minecraft mc, Screen targetScreen) {
+        try {
+            for (Method m : Minecraft.class.getMethods()) {
+                if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isAssignableFrom(targetScreen.getClass())) {
+                    String n = m.getName();
+                    if (n.toLowerCase(Locale.ROOT).contains("screen")) {
+                        m.invoke(mc, targetScreen);
+                        return true;
+                    }
+                }
+            }
+            for (Field f : Minecraft.class.getFields()) {
+                if (Screen.class.isAssignableFrom(f.getType())) {
+                    f.set(mc, targetScreen);
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     private static void tick(Minecraft mc) {
         if (openMenuNextTick) {
             openMenuNextTick = false;
-            if (mc.player != null) {
-                Screen current = null;
-                try {
-                    current = mc.screen;
-                } catch (Throwable t) {
-                    try {
-                        java.lang.reflect.Field f = Minecraft.class.getField("screen");
-                        current = (Screen) f.get(mc);
-                    } catch (Throwable ignored) {}
-                }
-                if (current == null) {
-                    Screen visualScreen = new VisualMenuScreen();
-                    mc.setScreen(visualScreen);
+            if (mc.player != null && getCurrentScreen(mc) == null) {
+                if (!tryOpenScreen(mc, new VisualMenuScreen())) {
+                    mc.player.sendSystemMessage(Component.literal("Menu screen API not found in this mapping"));
                 }
             }
         }
@@ -863,3 +905,5 @@ public class VisualMod implements ClientModInitializer {
         return Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 }
+
+```
