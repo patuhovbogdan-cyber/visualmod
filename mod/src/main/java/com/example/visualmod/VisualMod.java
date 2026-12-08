@@ -47,7 +47,7 @@ import java.util.Map;
 import java.util.Properties;
 
 /**
- * Визуальный мод с меню в стиле скриншота (Правый Shift), фулбрайтом (B), зумом (C), HUD (V), сменой руки (H).
+ * Визуальный мод с управлением всеми функциями через меню (Правый Shift).
  */
 public class VisualMod implements ClientModInitializer {
     private static final int ZOOM_FOV = 30;
@@ -72,9 +72,8 @@ public class VisualMod implements ClientModInitializer {
 
     private static boolean fullbright = false;
     private static boolean hud = true;
-    private static boolean zooming = false;
+    private static boolean zoomEnabled = false;
     private static boolean hitboxCustomizer = true;
-    private static boolean scopeZoomEnabled = true;
     private static boolean showPills = true;
     private static boolean showCompass = true;
     private static boolean showModules = true;
@@ -82,6 +81,7 @@ public class VisualMod implements ClientModInitializer {
     private static boolean showTargetHud = true;
 
     private static int savedFov = 70;
+    private static boolean fovSaved = false;
     private static double hudAlpha = 1.0;
     private static double extraAlpha = 1.0;
     private static boolean openMenuNextTick = false;
@@ -101,10 +101,6 @@ public class VisualMod implements ClientModInitializer {
     private static final Map<String, int[]> offsets = new LinkedHashMap<>();
     private static final Map<String, int[]> bounds = new HashMap<>();
 
-    private static KeyMapping fullbrightKey;
-    private static KeyMapping zoomKey;
-    private static KeyMapping hudKey;
-    private static KeyMapping handsKey;
     private static KeyMapping menuKey;
 
     static {
@@ -122,14 +118,6 @@ public class VisualMod implements ClientModInitializer {
         KeyMapping.Category category =
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("visualmod", "main"));
 
-        fullbrightKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.visualmod.fullbright", InputConstants.KEY_B, category));
-        zoomKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.visualmod.zoom", InputConstants.KEY_C, category));
-        hudKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.visualmod.hud", InputConstants.KEY_V, category));
-        handsKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.visualmod.hands", InputConstants.KEY_H, category));
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.menu", InputConstants.KEY_RSHIFT, category));
 
@@ -202,7 +190,24 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
+    private static void applyZoom(Minecraft mc) {
+        if (zoomEnabled) {
+            if (!fovSaved) {
+                savedFov = mc.options.fov().get();
+                fovSaved = true;
+            }
+            mc.options.fov().set(ZOOM_FOV);
+        } else if (fovSaved) {
+            mc.options.fov().set(savedFov);
+            fovSaved = false;
+        }
+    }
+
     private static void tick(Minecraft mc) {
+        while (menuKey.consumeClick()) {
+            openMenuNextTick = true;
+        }
+
         if (openMenuNextTick) {
             openMenuNextTick = false;
             if (mc.player != null && getCurrentScreen(mc) == null) {
@@ -212,19 +217,9 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
+        applyZoom(mc);
+
         LocalPlayer player = mc.player;
-
-        // Зум: временно уменьшаем FOV, пока зажата клавиша и включён Scope Overlay
-        boolean zoomDown = player != null && scopeZoomEnabled && zoomKey.isDown();
-        if (zoomDown && !zooming) {
-            savedFov = mc.options.fov().get();
-            mc.options.fov().set(ZOOM_FOV);
-            zooming = true;
-        } else if (!zoomDown && zooming) {
-            mc.options.fov().set(savedFov);
-            zooming = false;
-        }
-
         if (player == null) return;
 
         // Поиск ближайшей живой цели при подходе ближе TARGET_BOX_RANGE
@@ -248,28 +243,6 @@ public class VisualMod implements ClientModInitializer {
         if (picked instanceof LivingEntity living && living != player && living.isAlive()) {
             targetEntity = living;
             targetSeenAt = System.currentTimeMillis();
-        }
-
-        while (menuKey.consumeClick()) {
-            openMenuNextTick = true;
-        }
-
-        while (hudKey.consumeClick()) {
-            hud = !hud;
-            notifyPlayer("HUD: " + (hud ? "ON" : "OFF"));
-        }
-
-        while (handsKey.consumeClick()) {
-            HumanoidArm next = mc.options.mainHand().get() == HumanoidArm.RIGHT
-                ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
-            mc.options.mainHand().set(next);
-            notifyPlayer("Main hand: " + (next == HumanoidArm.LEFT ? "LEFT" : "RIGHT"));
-        }
-
-        while (fullbrightKey.consumeClick()) {
-            fullbright = !fullbright;
-            applyFullbright(mc);
-            notifyPlayer("Fullbright: " + (fullbright ? "ON" : "OFF"));
         }
 
         if (fullbright) {
@@ -565,7 +538,7 @@ public class VisualMod implements ClientModInitializer {
         Font font = mc.font;
         List<String> list = new ArrayList<>();
         if (fullbright) list.add("Fullbright");
-        if (zooming) list.add("Zoom");
+        if (zoomEnabled) list.add("Zoom");
         if (hitboxCustomizer) list.add("Hitbox");
         list.add(mc.options.mainHand().get() == HumanoidArm.LEFT ? "Hand: Left" : "Hand: Right");
         list.sort((s1, s2) -> Integer.compare(font.width(s2), font.width(s1)));
@@ -678,13 +651,10 @@ public class VisualMod implements ClientModInitializer {
                     hitboxCustomizer = !hitboxCustomizer;
                     notifyPlayer("Hitbox Customizer: " + (hitboxCustomizer ? "ON" : "OFF"));
                 }));
-                entries.add(new ToggleEntry("Scope Overlay", scopeZoomEnabled, () -> {
-                    scopeZoomEnabled = !scopeZoomEnabled;
-                    if (!scopeZoomEnabled && zooming) {
-                        mc.options.fov().set(savedFov);
-                        zooming = false;
-                    }
-                    notifyPlayer("Scope Overlay: " + (scopeZoomEnabled ? "ON" : "OFF"));
+                entries.add(new ToggleEntry("Zoom", zoomEnabled, () -> {
+                    zoomEnabled = !zoomEnabled;
+                    applyZoom(mc);
+                    notifyPlayer("Zoom: " + (zoomEnabled ? "ON" : "OFF"));
                 }));
             } else if (tab == 1) {
                 entries.add(new ToggleEntry("HUD Master", hud, () -> {
@@ -723,11 +693,8 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Disable All Visuals", false, () -> {
                     fullbright = false;
                     hitboxCustomizer = false;
-                    scopeZoomEnabled = false;
-                    if (zooming) {
-                        mc.options.fov().set(savedFov);
-                        zooming = false;
-                    }
+                    zoomEnabled = false;
+                    applyZoom(mc);
                     applyFullbright(mc);
                     notifyPlayer("All visuals disabled");
                 }));
