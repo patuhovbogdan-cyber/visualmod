@@ -47,13 +47,13 @@ import java.util.Map;
 import java.util.Properties;
 
 /**
- * Визуальный мод с меню в стиле скриншота (Правый Shift), фулбрайтом (B), зумом (C), HUD (V), сменой руки (H).
+ * Визуальный мод с меню (Правый Shift), фулбрайтом (B), зумом (C), HUD (V), сменой руки (H).
  */
 public class VisualMod implements ClientModInitializer {
     private static final int ZOOM_FOV = 30;
     private static final double TARGET_BOX_RANGE = 6.0;
 
-    // Цвета (ARGB) в стиле скриншота
+    // Цвета (ARGB)
     private static final int PANEL_BG = 0xB0121218;
     private static final int MENU_BG = 0xF2121218;
     private static final int CARD_BG = 0xFF1A1922;
@@ -74,7 +74,7 @@ public class VisualMod implements ClientModInitializer {
     private static boolean hud = true;
     private static boolean zooming = false;
     private static boolean hitboxCustomizer = true;
-    private static boolean scopeZoomEnabled = true;
+    private static boolean scopeOverlay = true;
     private static boolean showPills = true;
     private static boolean showCompass = true;
     private static boolean showModules = true;
@@ -84,6 +84,7 @@ public class VisualMod implements ClientModInitializer {
     private static int savedFov = 70;
     private static double hudAlpha = 1.0;
     private static double extraAlpha = 1.0;
+    private static double scopeAlpha = 0.0;
     private static boolean openMenuNextTick = false;
 
     // Информация о существе под прицелом
@@ -141,65 +142,77 @@ public class VisualMod implements ClientModInitializer {
             VisualMod::extractHud);
     }
 
-    // ------------------------------------------------------------------ логика
+    // ------------------------------------------------------------------ экраны
+
+    /** В 26.2+ setScreen находится в объекте Minecraft.gui, раньше был в самом Minecraft. */
+    private static Object guiOf(Minecraft mc) {
+        try {
+            return Minecraft.class.getField("gui").get(mc);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Object[] screenHolders(Minecraft mc) {
+        Object gui = guiOf(mc);
+        return gui != null ? new Object[] {gui, mc} : new Object[] {mc};
+    }
 
     private static Object getCurrentScreen(Minecraft mc) {
-        try {
-            for (String name : new String[] {"screen", "currentScreen"}) {
-                try {
-                    Method m = Minecraft.class.getMethod(name);
-                    if (m.getParameterCount() == 0) {
-                        return m.invoke(mc);
+        for (Object holder : screenHolders(mc)) {
+            try {
+                for (String name : new String[] {"screen", "currentScreen"}) {
+                    try {
+                        Method m = holder.getClass().getMethod(name);
+                        if (m.getParameterCount() == 0) {
+                            return m.invoke(holder);
+                        }
+                    } catch (NoSuchMethodException ignored) {
                     }
-                } catch (NoSuchMethodException ignored) {
                 }
-            }
-            for (Field f : Minecraft.class.getFields()) {
-                if (Screen.class.isAssignableFrom(f.getType())) {
-                    return f.get(mc);
+                for (Field f : holder.getClass().getFields()) {
+                    if (Screen.class.isAssignableFrom(f.getType())) {
+                        return f.get(holder);
+                    }
                 }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
         return null;
     }
 
-    private static boolean tryOpenScreen(Minecraft mc, Screen targetScreen) {
-        try {
-            for (Method m : Minecraft.class.getMethods()) {
-                if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isAssignableFrom(targetScreen.getClass())) {
-                    String n = m.getName();
-                    if (n.toLowerCase(Locale.ROOT).contains("screen")) {
-                        m.invoke(mc, targetScreen);
+    private static boolean openScreen(Minecraft mc, Screen screen) {
+        for (Object holder : screenHolders(mc)) {
+            for (Method m : holder.getClass().getMethods()) {
+                if (m.getName().equals("setScreen") && m.getParameterCount() == 1
+                    && m.getParameterTypes()[0].isAssignableFrom(screen.getClass())) {
+                    try {
+                        m.invoke(holder, screen);
                         return true;
+                    } catch (Throwable ignored) {
                     }
                 }
             }
-            for (Field f : Minecraft.class.getFields()) {
-                if (Screen.class.isAssignableFrom(f.getType())) {
-                    f.set(mc, targetScreen);
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {
         }
         return false;
     }
+
+    // ------------------------------------------------------------------ логика
 
     private static void tick(Minecraft mc) {
         if (openMenuNextTick) {
             openMenuNextTick = false;
             if (mc.player != null && getCurrentScreen(mc) == null) {
-                if (!tryOpenScreen(mc, new VisualMenuScreen())) {
-                    mc.player.sendSystemMessage(Component.literal("Menu screen API not found in this mapping"));
+                if (!openScreen(mc, new VisualMenuScreen())) {
+                    mc.player.sendSystemMessage(Component.literal("Menu: setScreen not found"));
                 }
             }
         }
 
         LocalPlayer player = mc.player;
 
-        // Зум: временно уменьшаем FOV, пока зажата клавиша и включён Scope Overlay
-        boolean zoomDown = player != null && scopeZoomEnabled && zoomKey.isDown();
+        // Зум: временно уменьшаем FOV, пока зажата клавиша
+        boolean zoomDown = player != null && zoomKey.isDown();
         if (zoomDown && !zooming) {
             savedFov = mc.options.fov().get();
             mc.options.fov().set(ZOOM_FOV);
@@ -271,6 +284,9 @@ public class VisualMod implements ClientModInitializer {
         LocalPlayer p = mc.player;
         if (p == null) return;
 
+        // Прицельная рамка при зуме (не зависит от главного переключателя HUD)
+        drawScope(g, mc);
+
         // Плавное появление и исчезновение
         hudAlpha += ((hud ? 1.0 : 0.0) - hudAlpha) * 0.18;
         if (hudAlpha < 0.03) return;
@@ -292,7 +308,41 @@ public class VisualMod implements ClientModInitializer {
         bounds.put(id, new int[] {x, y, w, h});
     }
 
-    /** Квадрат вокруг цели при подходе ближе TARGET_BOX_RANGE в стиле Pulse Visuals. */
+    /** Чёрная рамка с круглым вырезом и перекрестием, пока зажат зум. */
+    private static void drawScope(GuiGraphicsExtractor g, Minecraft mc) {
+        boolean on = scopeOverlay && zooming;
+        scopeAlpha += ((on ? 1.0 : 0.0) - scopeAlpha) * 0.25;
+        if (scopeAlpha < 0.03) return;
+
+        int sw = mc.getWindow().getGuiScaledWidth();
+        int sh = mc.getWindow().getGuiScaledHeight();
+        int cx = sw / 2;
+        int cy = sh / 2;
+        double radius = Math.min(sw, sh) * 0.46;
+        int black = ((int) (0xE0 * scopeAlpha) << 24);
+
+        for (int y = 0; y < sh; y++) {
+            double dy = y - cy;
+            if (Math.abs(dy) >= radius) {
+                g.fill(0, y, sw, y + 1, black);
+            } else {
+                int dx = (int) Math.sqrt(radius * radius - dy * dy);
+                g.fill(0, y, cx - dx, y + 1, black);
+                g.fill(cx + dx, y, sw, y + 1, black);
+            }
+        }
+
+        int line = ((int) (0x99 * scopeAlpha) << 24);
+        int r = (int) radius;
+        g.fill(cx - r, cy, cx - 6, cy + 1, line);
+        g.fill(cx + 6, cy, cx + r, cy + 1, line);
+        g.fill(cx, cy - r, cx + 1, cy - 6, line);
+        g.fill(cx, cy + 6, cx + 1, cy + r, line);
+        int dot = ((int) (0xFF * scopeAlpha) << 24) | (pulse(0) & 0xFFFFFF);
+        g.fill(cx, cy, cx + 1, cy + 1, dot);
+    }
+
+    /** Квадрат вокруг цели при подходе ближе TARGET_BOX_RANGE. */
     private static void drawTargetBox(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p, DeltaTracker tickCounter) {
         boolean showBox = hitboxCustomizer && nearbyTarget != null && nearbyTarget.isAlive()
             && p.distanceTo(nearbyTarget) <= TARGET_BOX_RANGE;
@@ -630,7 +680,7 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ меню в стиле скриншота
+    // ------------------------------------------------------------------ меню
 
     private static final class VisualMenuScreen extends Screen {
         private int tab = 0; // 0 = Visuals, 1 = HUD, 2 = Unilites
@@ -664,8 +714,8 @@ public class VisualMod implements ClientModInitializer {
                 }));
                 entries.add(new ToggleEntry("Hitbox Customizer", hitboxCustomizer,
                     () -> hitboxCustomizer = !hitboxCustomizer));
-                entries.add(new ToggleEntry("Scope Overlay", scopeZoomEnabled,
-                    () -> scopeZoomEnabled = !scopeZoomEnabled));
+                entries.add(new ToggleEntry("Scope Overlay", scopeOverlay,
+                    () -> scopeOverlay = !scopeOverlay));
             } else if (tab == 1) {
                 entries.add(new ToggleEntry("HUD Master", hud, () -> hud = !hud));
                 entries.add(new ToggleEntry("Pills (FPS / Coords)", showPills,
@@ -689,7 +739,7 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Disable All Visuals", false, () -> {
                     fullbright = false;
                     hitboxCustomizer = false;
-                    scopeZoomEnabled = false;
+                    scopeOverlay = false;
                     if (mc.player != null) {
                         mc.player.removeEffect(MobEffects.NIGHT_VISION);
                     }
@@ -698,7 +748,8 @@ public class VisualMod implements ClientModInitializer {
         }
 
         @Override
-        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float a) {
+        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+            super.extractRenderState(g, mouseX, mouseY, delta);
             rebuildEntries();
             Font font = minecraft.font;
             int sw = width;
@@ -777,6 +828,8 @@ public class VisualMod implements ClientModInitializer {
                 roundRect(g, knobX, swY + 1, swH - 2, swH - 2, (swH - 2) / 2,
                     entry.enabled ? TOGGLE_ON_KNOB : TOGGLE_OFF_KNOB);
             }
+
+            g.text(font, "ESC - close", px + 16, py + panelH - 14, GRAY, false);
         }
 
         @Override
