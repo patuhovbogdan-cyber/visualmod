@@ -28,10 +28,10 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
-import org.lwjgl.glfw.GLFW;
 
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalTime;
@@ -50,6 +50,9 @@ import java.util.Properties;
 public class VisualMod implements ClientModInitializer {
     private static final int ZOOM_FOV = 30;
     private static final double TARGET_BOX_RANGE = 6.0;
+    private static final int MOUSE_BUTTON_LEFT = 0;
+    private static final int MOUSE_BUTTON_RIGHT = 1;
+    private static final int GLFW_PRESS = 1;
 
     // Цвета (ARGB)
     private static final int PANEL_BG = 0xB0121218;
@@ -89,6 +92,8 @@ public class VisualMod implements ClientModInitializer {
     private static int dragStartOffY = 0;
     private static boolean prevLeftDown = false;
     private static boolean prevRightDown = false;
+    private static Method glfwGetMouseButtonMethod = null;
+    private static boolean glfwLookupDone = false;
 
     private static KeyMapping fullbrightKey;
     private static KeyMapping zoomKey;
@@ -196,6 +201,25 @@ public class VisualMod implements ClientModInitializer {
         updateHudDragging(mc);
     }
 
+    private static boolean isMouseButtonPressed(long handle, int button) {
+        if (!glfwLookupDone) {
+            glfwLookupDone = true;
+            try {
+                Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
+                glfwGetMouseButtonMethod = glfwClass.getMethod("glfwGetMouseButton", long.class, int.class);
+            } catch (Exception ignored) {
+                glfwGetMouseButtonMethod = null;
+            }
+        }
+        if (glfwGetMouseButtonMethod == null) return false;
+        try {
+            Object res = glfwGetMouseButtonMethod.invoke(null, handle, button);
+            return res instanceof Integer state && state == GLFW_PRESS;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private static void updateHudDragging(Minecraft mc) {
         if (!hud || mc.player == null) {
             draggingId = null;
@@ -205,8 +229,8 @@ public class VisualMod implements ClientModInitializer {
         }
 
         long handle = mc.getWindow().handle();
-        boolean leftDown = GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
-        boolean rightDown = GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS;
+        boolean leftDown = isMouseButtonPressed(handle, MOUSE_BUTTON_LEFT);
+        boolean rightDown = isMouseButtonPressed(handle, MOUSE_BUTTON_RIGHT);
 
         double scale = mc.getWindow().getGuiScale();
         int mx = (int) (mc.mouseHandler.xpos() / scale);
