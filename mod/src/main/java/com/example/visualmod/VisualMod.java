@@ -1,10 +1,3 @@
-В твоих маппингах (26.x / Mojang-подобные названия без `get*`/`set*`, где используется `GuiGraphicsExtractor` и `mainCamera()`) у класса `Minecraft` нет поля `mc.screen` и метода `mc.setScreen(Screen)` с такими именами — вместо этого там другие имена (например, `screen()` / `openScreen(...)` или поле/метод с другим именем).
-
-Чтобы код компилировался без жёсткой привязки к имени поля/метода открытия экрана на этапе компиляции, сделаем вызов через рефлексию по методам `Minecraft` (проверяя методы вида `setScreen` / `openScreen` и поле/метод текущего экрана), а если метод открытия экрана в этой сборке называется иначе — выведем понятное сообщение в чат.
-
-Ниже — исправленный `VisualMod.java` (меню на **Правый Shift** `InputConstants.KEY_RSHIFT`):
-
-```java
 package com.example.visualmod;
 
 import com.mojang.blaze3d.platform.InputConstants;
@@ -905,5 +898,3 @@ public class VisualMod implements ClientModInitializer {
         return Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 }
-
-```
