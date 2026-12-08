@@ -48,10 +48,6 @@ public class VisualMod implements ClientModInitializer {
     private static int savedFov = 70;
     private static double hudAlpha = 1.0;
 
-    private static final int[] FPS_HISTORY = new int[40];
-    private static int fpsIdx = 0;
-    private static int fpsTimer = 0;
-
     private static KeyMapping fullbrightKey;
     private static KeyMapping zoomKey;
     private static KeyMapping hudKey;
@@ -97,13 +93,6 @@ public class VisualMod implements ClientModInitializer {
 
         if (player == null) return;
 
-        // История FPS для графика
-        if (++fpsTimer >= 5) {
-            fpsTimer = 0;
-            FPS_HISTORY[fpsIdx] = mc.getFps();
-            fpsIdx = (fpsIdx + 1) % FPS_HISTORY.length;
-        }
-
         while (hudKey.consumeClick()) {
             hud = !hud;
             player.sendSystemMessage(Component.literal("HUD: " + (hud ? "ON" : "OFF")));
@@ -141,62 +130,89 @@ public class VisualMod implements ClientModInitializer {
         hudAlpha += ((hud ? 1.0 : 0.0) - hudAlpha) * 0.18;
         if (hudAlpha < 0.03) return;
 
-        drawMainPanel(g, mc, p);
+        drawPills(g, mc, p);
         drawCompass(g, mc, p);
         drawModules(g, mc);
         drawArmor(g, mc, p);
     }
 
-    private static void drawMainPanel(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
+    /** Две таблетки слева сверху: ник | пинг | FPS и координаты | направление | время. */
+    private static void drawPills(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
         Font font = mc.font;
-        LocalTime now = LocalTime.now();
         int fps = mc.getFps();
 
-        String[] labels = {"FPS", "XYZ", "DIR", "SPD", "TIME"};
-        String[] values = {
-            String.valueOf(fps),
-            String.format(Locale.ROOT, "%.0f  %.0f  %.0f", p.getX(), p.getY(), p.getZ()),
-            capitalize(p.getDirection().getName()),
-            String.format(Locale.ROOT, "%.1f b/s", p.getDeltaMovement().horizontalDistance() * 20.0),
-            String.format(Locale.ROOT, "%02d:%02d", now.getHour(), now.getMinute())
-        };
+        int ping = 0;
+        var conn = mc.getConnection();
+        if (conn != null) {
+            var info = conn.getPlayerInfo(p.getUUID());
+            if (info != null) ping = info.getLatency();
+        }
+        int pingColor = ping < 60 ? GREEN : (ping < 150 ? YELLOW : RED);
 
-        int valueW = 0;
-        for (String v : values) valueW = Math.max(valueW, font.width(v));
-        int labelW = 30;
-        int rowH = 11;
-        int w = Math.max(8 + labelW + valueW + 8, 100);
-        int h = 6 + 12 + labels.length * rowH + 4 + 16 + 4;
-        int x = 6;
-        int y = 6;
+        drawPill(g, font, 6, 6, true,
+            new String[] {p.getName().getString(), String.valueOf(ping), String.valueOf(fps)},
+            new String[] {"", "ms", "FPS"},
+            new int[] {WHITE, pingColor, WHITE});
 
-        int accent = pulse(0);
-        panel(g, x, y, w, h, accent);
+        LocalTime now = LocalTime.now();
+        drawPill(g, font, 6, 26, false,
+            new String[] {
+                String.format(Locale.ROOT, "%.0f  %.0f  %.0f", p.getX(), p.getY(), p.getZ()),
+                capitalize(p.getDirection().getName()),
+                String.format(Locale.ROOT, "%02d:%02d", now.getHour(), now.getMinute())
+            },
+            new String[] {"", "", ""},
+            new int[] {WHITE, pulse(1), GRAY});
+    }
 
-        // Заголовок
-        g.text(font, "VISUAL", x + 8, y + 6, a(accent), true);
-        g.text(font, "MOD", x + 8 + font.width("VISUAL "), y + 6, a(WHITE), true);
-        g.fill(x + 8, y + 17, x + w - 8, y + 18, a(0x33FFFFFF));
+    private static void drawPill(GuiGraphicsExtractor g, Font font, int x, int y, boolean icon,
+                                 String[] values, String[] units, int[] colors) {
+        int h = 16;
+        int pad = 8;
+        int gap = 6;
+        int n = values.length;
 
-        // Строки
-        for (int i = 0; i < labels.length; i++) {
-            int ry = y + 6 + 12 + i * rowH;
-            g.text(font, labels[i], x + 8, ry, a(GRAY), true);
-            int color = (i == 0) ? fpsColor(fps) : WHITE;
-            g.text(font, values[i], x + 8 + labelW, ry, a(color), true);
+        int w = pad * 2;
+        if (icon) w += 7 + gap;
+        for (int i = 0; i < n; i++) {
+            w += font.width(values[i]);
+            if (!units[i].isEmpty()) w += font.width(" " + units[i]);
+            if (i < n - 1) w += gap + 1 + gap;
         }
 
-        // График FPS
-        int graphBase = y + 6 + 12 + labels.length * rowH + 4 + 14;
-        int maxFps = 1;
-        for (int v : FPS_HISTORY) maxFps = Math.max(maxFps, v);
-        int n = FPS_HISTORY.length;
+        // Фон: прямоугольник с полностью скруглёнными краями
+        int r = h / 2;
+        for (int dy = 0; dy < h; dy++) {
+            double off = dy + 0.5 - r;
+            int inset = (int) Math.round(r - Math.sqrt(Math.max(0.0, (double) r * r - off * off)));
+            g.fill(x + inset, y + dy, x + w - inset, y + dy + 1, a(PANEL_BG));
+        }
+
+        int cx = x + pad;
+        int ty = y + 4;
+
+        if (icon) {
+            int accent = pulse(0);
+            for (int row = 0; row < 7; row++) {
+                int half = 3 - Math.abs(row - 3);
+                g.fill(cx + 3 - half, y + 4 + row, cx + 3 + half + 1, y + 5 + row, a(accent));
+            }
+            cx += 7 + gap;
+        }
+
         for (int i = 0; i < n; i++) {
-            int v = FPS_HISTORY[(fpsIdx + i) % n];
-            int bh = Math.max(1, Math.min(14, v * 14 / maxFps));
-            int bx = x + 8 + i * 2;
-            if (bx + 1 > x + w - 6) break;
-            g.fill(bx, graphBase - bh, bx + 1, graphBase, a(fpsColor(v)));
+            g.text(font, values[i], cx, ty, a(colors[i]), true);
+            cx += font.width(values[i]);
+            if (!units[i].isEmpty()) {
+                String u = " " + units[i];
+                g.text(font, u, cx, ty, a(GRAY), true);
+                cx += font.width(u);
+            }
+            if (i < n - 1) {
+                cx += gap;
+                g.fill(cx, y + 4, cx + 1, y + h - 4, a(0x40FFFFFF));
+                cx += 1 + gap;
+            }
         }
     }
 
@@ -321,10 +337,6 @@ public class VisualMod implements ClientModInitializer {
         int gr = (int) (g1 + (g2 - g1) * t);
         int b = (int) (b1 + (b2 - b1) * t);
         return 0xFF000000 | (r << 16) | (gr << 8) | b;
-    }
-
-    private static int fpsColor(int fps) {
-        return fps >= 60 ? GREEN : (fps >= 30 ? YELLOW : RED);
     }
 
     private static String capitalize(String s) {
