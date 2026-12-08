@@ -16,8 +16,11 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 
 import java.time.LocalTime;
@@ -47,6 +50,14 @@ public class VisualMod implements ClientModInitializer {
     private static boolean zooming = false;
     private static int savedFov = 70;
     private static double hudAlpha = 1.0;
+    private static double extraAlpha = 1.0;
+
+    // Информация о существе под прицелом
+    private static LivingEntity targetEntity = null;
+    private static LivingEntity shownFor = null;
+    private static long targetSeenAt = 0;
+    private static double targetAlpha = 0.0;
+    private static double shownHealth = 0.0;
 
     private static KeyMapping fullbrightKey;
     private static KeyMapping zoomKey;
@@ -93,6 +104,13 @@ public class VisualMod implements ClientModInitializer {
 
         if (player == null) return;
 
+        // Существо, на которое сейчас наведён прицел (в обычной дальности игры)
+        Entity picked = mc.crosshairPickEntity;
+        if (picked instanceof LivingEntity living && living != player && living.isAlive()) {
+            targetEntity = living;
+            targetSeenAt = System.currentTimeMillis();
+        }
+
         while (hudKey.consumeClick()) {
             hud = !hud;
             player.sendSystemMessage(Component.literal("HUD: " + (hud ? "ON" : "OFF")));
@@ -134,6 +152,7 @@ public class VisualMod implements ClientModInitializer {
         drawCompass(g, mc, p);
         drawModules(g, mc);
         drawArmor(g, mc, p);
+        drawTarget(g, mc);
     }
 
     /** Две таблетки слева сверху: ник | пинг | FPS и координаты | направление | время. */
@@ -180,13 +199,7 @@ public class VisualMod implements ClientModInitializer {
             if (i < n - 1) w += gap + 1 + gap;
         }
 
-        // Фон: прямоугольник с полностью скруглёнными краями
-        int r = h / 2;
-        for (int dy = 0; dy < h; dy++) {
-            double off = dy + 0.5 - r;
-            int inset = (int) Math.round(r - Math.sqrt(Math.max(0.0, (double) r * r - off * off)));
-            g.fill(x + inset, y + dy, x + w - inset, y + dy + 1, a(PANEL_BG));
-        }
+        roundRect(g, x, y, w, h, h / 2, a(PANEL_BG));
 
         int cx = x + pad;
         int ty = y + 4;
@@ -213,6 +226,63 @@ public class VisualMod implements ClientModInitializer {
                 g.fill(cx, y + 4, cx + 1, y + h - 4, a(0x40FFFFFF));
                 cx += 1 + gap;
             }
+        }
+    }
+
+    /** Панель с именем и здоровьем существа под прицелом. */
+    private static void drawTarget(GuiGraphicsExtractor g, Minecraft mc) {
+        long since = System.currentTimeMillis() - targetSeenAt;
+        boolean show = targetEntity != null && targetEntity.isAlive() && since < 2000;
+        targetAlpha += ((show ? 1.0 : 0.0) - targetAlpha) * 0.2;
+        if (targetAlpha < 0.03 || targetEntity == null) return;
+
+        LivingEntity e = targetEntity;
+        Font font = mc.font;
+
+        double max = Math.max(1.0, e.getMaxHealth());
+        double hp = Math.max(0.0, e.getHealth());
+        if (shownFor != e) {
+            shownFor = e;
+            shownHealth = hp;
+        }
+        shownHealth += (hp - shownHealth) * 0.15;
+        double frac = Math.max(0.0, Math.min(1.0, shownHealth / max));
+
+        String name = e.getName().getString();
+        String tag = (e instanceof Player) ? "Player" : "Mob";
+        String hpText = String.format(Locale.ROOT, "%.1f/%.0f", hp, max);
+
+        int w = Math.max(120, 22 + font.width(name) + 10 + font.width(tag) + 8);
+        int h = 38;
+        int x = mc.getWindow().getGuiScaledWidth() / 2 + 18;
+        int y = mc.getWindow().getGuiScaledHeight() / 2 + 18;
+
+        extraAlpha = targetAlpha;
+        try {
+            roundRect(g, x, y, w, h, 4, a(PANEL_BG));
+
+            // Квадрат с первой буквой имени
+            int accent = pulse(0);
+            roundRect(g, x + 6, y + 8, 14, 14, 3, a(accent));
+            String letter = name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase();
+            g.text(font, letter, x + 13 - font.width(letter) / 2, y + 11, a(0xFF121218), false);
+
+            // Имя и метка
+            g.text(font, name, x + 26, y + 6, a(WHITE), true);
+            g.text(font, tag, x + w - 8 - font.width(tag), y + 6, a(RED), true);
+
+            // Полоса здоровья
+            int bx = x + 26;
+            int bw = w - 26 - 8;
+            int by = y + 19;
+            g.fill(bx, by, bx + bw, by + 5, a(0x44FFFFFF));
+            int fillW = Math.max(frac > 0 ? 1 : 0, (int) (bw * frac));
+            g.fill(bx, by, bx + fillW, by + 5, a(pulse(1)));
+
+            // Число
+            g.text(font, hpText, bx, y + 27, a(GRAY), true);
+        } finally {
+            extraAlpha = 1.0;
         }
     }
 
@@ -296,51 +366,4 @@ public class VisualMod implements ClientModInitializer {
             int max = Math.max(1, s.getMaxDamage());
             int left = Math.max(0, max - s.getDamageValue());
             int pct = (int) Math.round(100.0 * left / max);
-            int color = pct > 50 ? GREEN : (pct > 25 ? YELLOW : RED);
-
-            int ry = y + 6 + r * rowH;
-            g.text(font, labels[i], x + 8, ry, a(GRAY), true);
-
-            int bx = x + 8 + labelW;
-            g.fill(bx, ry + 2, bx + barW, ry + 7, a(0x66FFFFFF));
-            g.fill(bx, ry + 2, bx + Math.max(1, barW * pct / 100), ry + 7, a(color));
-
-            g.text(font, pct + "%", bx + barW + 6, ry, a(color), true);
-        }
-    }
-
-    // ------------------------------------------------------------------ помощники
-
-    /** Тёмная панель со скруглёнными углами и цветной полоской слева. */
-    private static void panel(GuiGraphicsExtractor g, int x, int y, int w, int h, int accent) {
-        g.fill(x + 1, y, x + w - 1, y + h, a(PANEL_BG));
-        g.fill(x, y + 1, x + w, y + h - 1, a(PANEL_BG));
-        g.fill(x, y + 1, x + 2, y + h - 1, a(accent));
-    }
-
-    /** Применяет к цвету общую прозрачность HUD (для плавного появления). */
-    private static int a(int argb) {
-        int alpha = (int) (((argb >>> 24) & 0xFF) * hudAlpha);
-        return (alpha << 24) | (argb & 0xFFFFFF);
-    }
-
-    /** Пульсирующий цвет между двумя акцентами. */
-    private static int pulse(double phase) {
-        double t = 0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 600.0 + phase);
-        return lerp(ACCENT_A, ACCENT_B, t);
-    }
-
-    private static int lerp(int c1, int c2, double t) {
-        int r1 = (c1 >> 16) & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = c1 & 0xFF;
-        int r2 = (c2 >> 16) & 0xFF, g2 = (c2 >> 8) & 0xFF, b2 = c2 & 0xFF;
-        int r = (int) (r1 + (r2 - r1) * t);
-        int gr = (int) (g1 + (g2 - g1) * t);
-        int b = (int) (b1 + (b2 - b1) * t);
-        return 0xFF000000 | (r << 16) | (gr << 8) | b;
-    }
-
-    private static String capitalize(String s) {
-        if (s == null || s.isEmpty()) return s;
-        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
-    }
-}
+            int color = pct > 50 ? GREEN : (pct > 25 ?
