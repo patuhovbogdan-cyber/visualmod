@@ -13,8 +13,6 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -45,9 +43,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.BooleanSupplier;
 
 /**
- * Визуальный мод с управлением всеми функциями через меню (Правый Shift).
+ * Визуальный мод. Меню открывается Правым Shift и управляется стрелками и Enter.
  */
 public class VisualMod implements ClientModInitializer {
     private static final int ZOOM_FOV = 30;
@@ -81,14 +80,17 @@ public class VisualMod implements ClientModInitializer {
     private static boolean showArmor = true;
     private static boolean showTargetHud = true;
 
+    // Состояние меню
+    private static boolean menuOpen = false;
+    private static int menuTab = 0; // 0 = Visuals, 1 = HUD, 2 = Unilites
+    private static int menuSelected = 0;
+
     private static int savedFov = 70;
     private static boolean fovSaved = false;
     private static Double savedGamma = null;
     private static final Map<String, Object> savedOptions = new LinkedHashMap<>();
     private static double hudAlpha = 1.0;
     private static double extraAlpha = 1.0;
-    private static boolean openMenuNextTick = false;
-    private static long lastClickTimeMs = 0L;
 
     // Информация о существе под прицелом
     private static LivingEntity targetEntity = null;
@@ -106,6 +108,11 @@ public class VisualMod implements ClientModInitializer {
     private static final Map<String, int[]> bounds = new HashMap<>();
 
     private static KeyMapping menuKey;
+    private static KeyMapping navUp;
+    private static KeyMapping navDown;
+    private static KeyMapping navLeft;
+    private static KeyMapping navRight;
+    private static KeyMapping navEnter;
 
     static {
         offsets.put("pills", new int[] {0, 0});
@@ -122,8 +129,19 @@ public class VisualMod implements ClientModInitializer {
         KeyMapping.Category category =
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("visualmod", "main"));
 
+        // Коды клавиш GLFW: Right Shift 344, Up 265, Down 264, Left 263, Right 262, Enter 257
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.menu", InputConstants.KEY_RSHIFT, category));
+        navUp = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.nav_up", 265, category));
+        navDown = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.nav_down", 264, category));
+        navLeft = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.nav_left", 263, category));
+        navRight = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.nav_right", 262, category));
+        navEnter = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.nav_enter", 257, category));
 
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
@@ -131,74 +149,6 @@ public class VisualMod implements ClientModInitializer {
             VanillaHudElements.CHAT,
             Identifier.fromNamespaceAndPath("visualmod", "info"),
             VisualMod::extractHud);
-    }
-
-    // ------------------------------------------------------------------ экраны и мышь
-
-    /** В 26.2+ setScreen и текущий экран находятся в Minecraft.gui, раньше были в самом Minecraft. */
-    private static Object[] screenHolders(Minecraft mc) {
-        Object gui = null;
-        try {
-            gui = Minecraft.class.getField("gui").get(mc);
-        } catch (Throwable ignored) {
-        }
-        return gui != null ? new Object[] {gui, mc} : new Object[] {mc};
-    }
-
-    private static Object getCurrentScreen(Minecraft mc) {
-        for (Object holder : screenHolders(mc)) {
-            try {
-                for (String name : new String[] {"screen", "currentScreen"}) {
-                    try {
-                        Method m = holder.getClass().getMethod(name);
-                        if (m.getParameterCount() == 0) {
-                            return m.invoke(holder);
-                        }
-                    } catch (NoSuchMethodException ignored) {
-                    }
-                }
-                for (Field f : holder.getClass().getFields()) {
-                    if (Screen.class.isAssignableFrom(f.getType())) {
-                        return f.get(holder);
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
-    }
-
-    private static boolean openScreen(Minecraft mc, Screen screen) {
-        for (Object holder : screenHolders(mc)) {
-            for (Method m : holder.getClass().getMethods()) {
-                if (m.getName().equals("setScreen") && m.getParameterCount() == 1
-                    && m.getParameterTypes()[0].isAssignableFrom(screen.getClass())) {
-                    try {
-                        m.invoke(holder, screen);
-                        return true;
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
-        }
-        return false;
-    }
-
-    /** Запасной способ: зажата ли левая кнопка мыши (через обработчик мыши игры). */
-    private static boolean isLeftDown(Minecraft mc) {
-        try {
-            Object mh;
-            try {
-                mh = Minecraft.class.getField("mouseHandler").get(mc);
-            } catch (NoSuchFieldException e) {
-                mh = Minecraft.class.getMethod("mouseHandler").invoke(mc);
-            }
-            if (mh == null) return false;
-            Method m = mh.getClass().getMethod("isLeftPressed");
-            return (Boolean) m.invoke(mh);
-        } catch (Throwable t) {
-            return false;
-        }
     }
 
     // ------------------------------------------------------------------ оптимизация (пресет настроек)
@@ -445,23 +395,96 @@ public class VisualMod implements ClientModInitializer {
         notifyPlayer("All visuals disabled");
     }
 
-    private static void tick(Minecraft mc) {
-        while (menuKey.consumeClick()) {
-            openMenuNextTick = true;
-        }
+    // ------------------------------------------------------------------ меню (управление клавишами)
 
-        if (openMenuNextTick) {
-            openMenuNextTick = false;
-            if (mc.player != null && getCurrentScreen(mc) == null) {
-                if (!openScreen(mc, new VisualMenuScreen())) {
-                    mc.player.sendSystemMessage(Component.literal("Menu: setScreen not found"));
-                }
+    private static final class MenuEntry {
+        final String title;
+        final BooleanSupplier state;
+        final Runnable action;
+
+        MenuEntry(String title, BooleanSupplier state, Runnable action) {
+            this.title = title;
+            this.state = state;
+            this.action = action;
+        }
+    }
+
+    private static List<MenuEntry> buildEntries(Minecraft mc) {
+        List<MenuEntry> list = new ArrayList<>();
+        if (menuTab == 0) {
+            list.add(new MenuEntry("Full Bright", () -> fullbright, VisualMod::toggleFullbright));
+            list.add(new MenuEntry("Custom Hand",
+                () -> mc.options.mainHand().get() == HumanoidArm.LEFT, VisualMod::toggleCustomHand));
+            list.add(new MenuEntry("Hitbox Customizer", () -> hitboxCustomizer, VisualMod::toggleHitbox));
+            list.add(new MenuEntry("Zoom", () -> zoomEnabled, VisualMod::toggleZoom));
+            list.add(new MenuEntry("Performance Boost", () -> performanceBoost, VisualMod::togglePerformance));
+        } else if (menuTab == 1) {
+            list.add(new MenuEntry("HUD Master", () -> hud, VisualMod::toggleHudMaster));
+            list.add(new MenuEntry("Pills (FPS / Coords)", () -> showPills, VisualMod::togglePills));
+            list.add(new MenuEntry("Compass", () -> showCompass, VisualMod::toggleCompass));
+            list.add(new MenuEntry("Modules List", () -> showModules, VisualMod::toggleModules));
+            list.add(new MenuEntry("Armor Durability", () -> showArmor, VisualMod::toggleArmor));
+            list.add(new MenuEntry("Target HUD", () -> showTargetHud, VisualMod::toggleTargetHud));
+        } else {
+            list.add(new MenuEntry("Reset HUD Offsets", () -> false, VisualMod::resetHudOffsets));
+            list.add(new MenuEntry("Disable All Visuals", () -> false, VisualMod::disableAllVisuals));
+        }
+        return list;
+    }
+
+    private static void drainNavKeys() {
+        while (navUp.consumeClick()) { }
+        while (navDown.consumeClick()) { }
+        while (navLeft.consumeClick()) { }
+        while (navRight.consumeClick()) { }
+        while (navEnter.consumeClick()) { }
+    }
+
+    private static void handleMenuInput(Minecraft mc) {
+        int size = buildEntries(mc).size();
+        if (menuSelected >= size) menuSelected = Math.max(0, size - 1);
+
+        while (navDown.consumeClick()) {
+            menuSelected = (menuSelected + 1) % Math.max(1, size);
+        }
+        while (navUp.consumeClick()) {
+            menuSelected = (menuSelected - 1 + Math.max(1, size)) % Math.max(1, size);
+        }
+        while (navRight.consumeClick()) {
+            menuTab = (menuTab + 1) % 3;
+            menuSelected = 0;
+            size = buildEntries(mc).size();
+        }
+        while (navLeft.consumeClick()) {
+            menuTab = (menuTab + 2) % 3;
+            menuSelected = 0;
+            size = buildEntries(mc).size();
+        }
+        while (navEnter.consumeClick()) {
+            List<MenuEntry> entries = buildEntries(mc);
+            if (menuSelected >= 0 && menuSelected < entries.size()) {
+                entries.get(menuSelected).action.run();
             }
+        }
+    }
+
+    private static void tick(Minecraft mc) {
+        LocalPlayer player = mc.player;
+
+        while (menuKey.consumeClick()) {
+            if (player != null) {
+                menuOpen = !menuOpen;
+                menuSelected = 0;
+            }
+        }
+        if (player != null && menuOpen) {
+            handleMenuInput(mc);
+        } else {
+            drainNavKeys();
         }
 
         applyZoom(mc);
 
-        LocalPlayer player = mc.player;
         if (player == null) return;
 
         LivingEntity closest = null;
@@ -498,15 +521,93 @@ public class VisualMod implements ClientModInitializer {
         if (p == null) return;
 
         hudAlpha += ((hud ? 1.0 : 0.0) - hudAlpha) * 0.18;
-        if (hudAlpha < 0.03) return;
+        if (hudAlpha >= 0.03) {
+            bounds.clear();
+            drawTargetBox(g, mc, p, tickCounter);
+            if (showPills) drawPills(g, mc, p);
+            if (showCompass) drawCompass(g, mc, p);
+            if (showModules) drawModules(g, mc);
+            if (showArmor) drawArmor(g, mc, p);
+            if (showTargetHud) drawTarget(g, mc);
+        }
 
-        bounds.clear();
-        drawTargetBox(g, mc, p, tickCounter);
-        if (showPills) drawPills(g, mc, p);
-        if (showCompass) drawCompass(g, mc, p);
-        if (showModules) drawModules(g, mc);
-        if (showArmor) drawArmor(g, mc, p);
-        if (showTargetHud) drawTarget(g, mc);
+        if (menuOpen) drawMenu(g, mc);
+    }
+
+    private static void drawMenu(GuiGraphicsExtractor g, Minecraft mc) {
+        Font font = mc.font;
+        List<MenuEntry> entries = buildEntries(mc);
+        int sw = mc.getWindow().getGuiScaledWidth();
+        int sh = mc.getWindow().getGuiScaledHeight();
+
+        int cols = 2;
+        int cardH = 26;
+        int gapX = 12;
+        int gapY = 8;
+        int padX = 16;
+        int rows = Math.max(1, (entries.size() + cols - 1) / cols);
+        int panelW = Math.min(sw - 24, 500);
+        int panelH = 38 + rows * (cardH + gapY) + 26;
+        int px = (sw - panelW) / 2;
+        int py = (sh - panelH) / 2;
+
+        roundRect(g, px, py, panelW, panelH, 8, MENU_BG);
+        g.fill(px + 1, py, px + panelW - 1, py + 1, CARD_BORDER);
+
+        int headerY = py + 12;
+        int accent = pulse(0);
+        for (int row = 0; row < 9; row++) {
+            int half = 4 - Math.abs(row - 4);
+            g.fill(px + 20 - half, headerY + row, px + 20 + half + 1, headerY + row + 1, accent);
+        }
+
+        String[] tabs = {"Visuals", "HUD", "Unilites"};
+        int tx = px + 36;
+        for (int i = 0; i < tabs.length; i++) {
+            int w = font.width(tabs[i]);
+            boolean active = menuTab == i;
+            g.text(font, tabs[i], tx, headerY + 1, active ? WHITE : GRAY, false);
+            if (active) {
+                g.fill(tx, headerY + 12, tx + w, headerY + 13, TOGGLE_ON_KNOB);
+            }
+            tx += w + 18;
+        }
+
+        int gridTop = py + 38;
+        int cardW = (panelW - padX * 2 - gapX) / cols;
+        int selected = Math.min(menuSelected, entries.size() - 1);
+
+        for (int i = 0; i < entries.size(); i++) {
+            MenuEntry entry = entries.get(i);
+            boolean enabled = entry.state.getAsBoolean();
+            boolean isSel = i == selected;
+            int col = i % cols;
+            int row = i / cols;
+            int cx = px + padX + col * (cardW + gapX);
+            int cy = gridTop + row * (cardH + gapY);
+
+            roundRect(g, cx, cy, cardW, cardH, 6, CARD_BG);
+            if (isSel) {
+                g.fill(cx, cy, cx + cardW, cy + 1, TOGGLE_ON_KNOB);
+                g.fill(cx, cy + cardH - 1, cx + cardW, cy + cardH, TOGGLE_ON_KNOB);
+                g.fill(cx, cy, cx + 1, cy + cardH, TOGGLE_ON_KNOB);
+                g.fill(cx + cardW - 1, cy, cx + cardW, cy + cardH, TOGGLE_ON_KNOB);
+            }
+
+            g.text(font, entry.title, cx + 12, cy + 9, (enabled || isSel) ? WHITE : GRAY, false);
+
+            int swW = 24;
+            int swH = 12;
+            int swX = cx + cardW - 30;
+            int swY = cy + (cardH - swH) / 2;
+            roundRect(g, swX, swY, swW, swH, swH / 2, enabled ? TOGGLE_ON_TRACK : TOGGLE_OFF_TRACK);
+            int knobX = enabled ? (swX + swW - swH + 1) : (swX + 1);
+            roundRect(g, knobX, swY + 1, swH - 2, swH - 2, (swH - 2) / 2,
+                enabled ? TOGGLE_ON_KNOB : TOGGLE_OFF_KNOB);
+        }
+
+        g.text(font, "Up/Down - select    Left/Right - tab    Enter - toggle    RShift - close",
+            px + 16, py + panelH - 14, GRAY, false);
     }
 
     private static int[] off(String id) {
@@ -850,187 +951,6 @@ public class VisualMod implements ClientModInitializer {
             g.fill(bx, ry + 2, bx + Math.max(1, barW * pct / 100), ry + 7, a(color));
 
             g.text(font, pct + "%", bx + barW + 6, ry, a(color), true);
-        }
-    }
-
-    // ------------------------------------------------------------------ меню
-
-    private static final class VisualMenuScreen extends Screen {
-        private int tab = 0; // 0 = Visuals, 1 = HUD, 2 = Unilites
-        private final List<int[]> tabRects = new ArrayList<>();
-        private final List<ToggleEntry> entries = new ArrayList<>();
-        private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
-
-        private VisualMenuScreen() {
-            super(Component.literal("Visuals"));
-        }
-
-        @Override
-        public boolean isPauseScreen() {
-            return false;
-        }
-
-        private void rebuildEntries() {
-            entries.clear();
-            Minecraft mc = Minecraft.getInstance();
-            if (tab == 0) {
-                entries.add(new ToggleEntry("Full Bright", fullbright, VisualMod::toggleFullbright));
-                entries.add(new ToggleEntry("Custom Hand",
-                    mc.options.mainHand().get() == HumanoidArm.LEFT, VisualMod::toggleCustomHand));
-                entries.add(new ToggleEntry("Hitbox Customizer", hitboxCustomizer, VisualMod::toggleHitbox));
-                entries.add(new ToggleEntry("Zoom", zoomEnabled, VisualMod::toggleZoom));
-                entries.add(new ToggleEntry("Performance Boost", performanceBoost, VisualMod::togglePerformance));
-            } else if (tab == 1) {
-                entries.add(new ToggleEntry("HUD Master", hud, VisualMod::toggleHudMaster));
-                entries.add(new ToggleEntry("Pills (FPS / Coords)", showPills, VisualMod::togglePills));
-                entries.add(new ToggleEntry("Compass", showCompass, VisualMod::toggleCompass));
-                entries.add(new ToggleEntry("Modules List", showModules, VisualMod::toggleModules));
-                entries.add(new ToggleEntry("Armor Durability", showArmor, VisualMod::toggleArmor));
-                entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud));
-            } else {
-                entries.add(new ToggleEntry("Reset HUD Offsets", false, VisualMod::resetHudOffsets));
-                entries.add(new ToggleEntry("Disable All Visuals", false, VisualMod::disableAllVisuals));
-            }
-        }
-
-        @Override
-        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
-            super.extractRenderState(g, mouseX, mouseY, delta);
-            rebuildEntries();
-            Font font = minecraft.font;
-            int sw = width;
-            int sh = height;
-
-            int panelW = Math.min(sw - 24, 520);
-            int panelH = Math.min(sh - 24, 290);
-            int px = (sw - panelW) / 2;
-            int py = (sh - panelH) / 2;
-
-            roundRect(g, px, py, panelW, panelH, 8, MENU_BG);
-            g.fill(px + 1, py, px + panelW - 1, py + 1, CARD_BORDER);
-
-            int headerY = py + 12;
-            int accent = pulse(0);
-            for (int row = 0; row < 9; row++) {
-                int half = 4 - Math.abs(row - 4);
-                g.fill(px + 20 - half, headerY + row, px + 20 + half + 1, headerY + row + 1, accent);
-            }
-
-            tabRects.clear();
-            String[] tabs = {"Visuals", "HUD", "Unilites"};
-            int tx = px + 36;
-            for (int i = 0; i < tabs.length; i++) {
-                int w = font.width(tabs[i]);
-                boolean active = tab == i;
-                g.text(font, tabs[i], tx, headerY + 1, active ? WHITE : GRAY, false);
-                if (active) {
-                    g.fill(tx, headerY + 12, tx + w, headerY + 13, TOGGLE_ON_KNOB);
-                }
-                tabRects.add(new int[] {tx - 4, headerY - 2, w + 8, 18});
-                tx += w + 18;
-            }
-
-            int gridTop = py + 38;
-            int padX = 16;
-            int gapX = 12;
-            int gapY = 8;
-            int cols = 2;
-            int cardW = (panelW - padX * 2 - gapX) / cols;
-            int cardH = 26;
-
-            for (int i = 0; i < entries.size(); i++) {
-                ToggleEntry entry = entries.get(i);
-                int col = i % cols;
-                int row = i / cols;
-                int cx = px + padX + col * (cardW + gapX);
-                int cy = gridTop + row * (cardH + gapY);
-                entry.x = cx;
-                entry.y = cy;
-                entry.w = cardW;
-                entry.h = cardH;
-
-                boolean hovered = mouseX >= cx && mouseX <= cx + cardW && mouseY >= cy && mouseY <= cy + cardH;
-                roundRect(g, cx, cy, cardW, cardH, 6, CARD_BG);
-                if (hovered || entry.enabled) {
-                    g.fill(cx + 1, cy, cx + cardW - 1, cy + 1, CARD_BORDER);
-                }
-
-                int labelColor = entry.enabled || hovered ? WHITE : GRAY;
-                g.text(font, entry.title, cx + 12, cy + 9, labelColor, false);
-
-                int dotsX = cx + cardW - 44;
-                int dotsY = cy + cardH / 2;
-                for (int d = -2; d <= 2; d += 2) {
-                    g.fill(dotsX + d, dotsY, dotsX + d + 1, dotsY + 1, GRAY);
-                }
-
-                int swW = 24;
-                int swH = 12;
-                int swX = cx + cardW - 30;
-                int swY = cy + (cardH - swH) / 2;
-                roundRect(g, swX, swY, swW, swH, swH / 2,
-                    entry.enabled ? TOGGLE_ON_TRACK : TOGGLE_OFF_TRACK);
-                int knobX = entry.enabled ? (swX + swW - swH + 1) : (swX + 1);
-                roundRect(g, knobX, swY + 1, swH - 2, swH - 2, (swH - 2) / 2,
-                    entry.enabled ? TOGGLE_ON_KNOB : TOGGLE_OFF_KNOB);
-            }
-
-            g.text(font, "ESC - close", px + 16, py + panelH - 14, GRAY, false);
-
-            // Запасной способ клика (если обычный обработчик не сработал)
-            boolean down = isLeftDown(minecraft);
-            if (down && !leftWasDown) {
-                handleClickAt(mouseX, mouseY, 0);
-            }
-            leftWasDown = down;
-        }
-
-        /** Основной способ: обычный обработчик клика экрана. */
-        @Override
-        public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-            if (event.button() == 0 && handleClickAt(event.x(), event.y(), 0)) {
-                return true;
-            }
-            return super.mouseClicked(event, doubleClick);
-        }
-
-        private synchronized boolean handleClickAt(double x, double y, int button) {
-            if (button != 0) return false;
-            long now = System.currentTimeMillis();
-            if (now - lastClickTimeMs < 120) return true;
-            lastClickTimeMs = now;
-
-            int mx = (int) x;
-            int my = (int) y;
-
-            for (int i = 0; i < tabRects.size(); i++) {
-                int[] r = tabRects.get(i);
-                if (mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) {
-                    tab = i;
-                    return true;
-                }
-            }
-            for (ToggleEntry entry : entries) {
-                if (mx >= entry.x && mx <= entry.x + entry.w
-                    && my >= entry.y && my <= entry.y + entry.h) {
-                    entry.onToggle.run();
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static final class ToggleEntry {
-            final String title;
-            final boolean enabled;
-            final Runnable onToggle;
-            int x, y, w, h;
-
-            ToggleEntry(String title, boolean enabled, Runnable onToggle) {
-                this.title = title;
-                this.enabled = enabled;
-                this.onToggle = onToggle;
-            }
         }
     }
 
