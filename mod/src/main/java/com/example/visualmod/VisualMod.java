@@ -29,7 +29,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
-import org.lwjgl.glfw.GLFW;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -82,10 +81,10 @@ public class VisualMod implements ClientModInitializer {
 
     private static int savedFov = 70;
     private static boolean fovSaved = false;
+    private static Double savedGamma = null;
     private static double hudAlpha = 1.0;
     private static double extraAlpha = 1.0;
     private static boolean openMenuNextTick = false;
-    private static boolean leftMouseWasDown = false;
     private static long lastClickTimeMs = 0L;
 
     // Информация о существе под прицелом
@@ -131,43 +130,90 @@ public class VisualMod implements ClientModInitializer {
             VisualMod::extractHud);
     }
 
-    // ------------------------------------------------------------------ логика
+    // ------------------------------------------------------------------ экраны и мышь
+
+    /** В 26.2+ setScreen и текущий экран находятся в Minecraft.gui, раньше были в самом Minecraft. */
+    private static Object[] screenHolders(Minecraft mc) {
+        Object gui = null;
+        try {
+            gui = Minecraft.class.getField("gui").get(mc);
+        } catch (Throwable ignored) {
+        }
+        return gui != null ? new Object[] {gui, mc} : new Object[] {mc};
+    }
 
     private static Object getCurrentScreen(Minecraft mc) {
-        try {
-            for (String name : new String[] {"screen", "currentScreen"}) {
-                try {
-                    Method m = Minecraft.class.getMethod(name);
-                    if (m.getParameterCount() == 0) {
-                        return m.invoke(mc);
+        for (Object holder : screenHolders(mc)) {
+            try {
+                for (String name : new String[] {"screen", "currentScreen"}) {
+                    try {
+                        Method m = holder.getClass().getMethod(name);
+                        if (m.getParameterCount() == 0) {
+                            return m.invoke(holder);
+                        }
+                    } catch (NoSuchMethodException ignored) {
                     }
-                } catch (NoSuchMethodException ignored) {
                 }
-            }
-            for (Field f : Minecraft.class.getFields()) {
-                if (Screen.class.isAssignableFrom(f.getType())) {
-                    return f.get(mc);
+                for (Field f : holder.getClass().getFields()) {
+                    if (Screen.class.isAssignableFrom(f.getType())) {
+                        return f.get(holder);
+                    }
                 }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
         return null;
     }
 
-    private static boolean tryOpenScreen(Minecraft mc, Screen targetScreen) {
-        try {
-            for (Method m : Minecraft.class.getMethods()) {
-                if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isAssignableFrom(targetScreen.getClass())) {
-                    String n = m.getName();
-                    if (n.toLowerCase(Locale.ROOT).contains("screen")) {
-                        m.invoke(mc, targetScreen);
+    private static boolean openScreen(Minecraft mc, Screen screen) {
+        for (Object holder : screenHolders(mc)) {
+            for (Method m : holder.getClass().getMethods()) {
+                if (m.getName().equals("setScreen") && m.getParameterCount() == 1
+                    && m.getParameterTypes()[0].isAssignableFrom(screen.getClass())) {
+                    try {
+                        m.invoke(holder, screen);
                         return true;
+                    } catch (Throwable ignored) {
                     }
                 }
             }
-            for (Field f : Minecraft.class.getFields()) {
-                if (Screen.class.isAssignableFrom(f.getType())) {
-                    f.set(mc, targetScreen);
+        }
+        return false;
+    }
+
+    /** Зажата ли левая кнопка мыши (через встроенный обработчик мыши игры). */
+    private static boolean isLeftDown(Minecraft mc) {
+        try {
+            Object mh = null;
+            try {
+                mh = Minecraft.class.getField("mouseHandler").get(mc);
+            } catch (NoSuchFieldException e) {
+                mh = Minecraft.class.getMethod("mouseHandler").invoke(mc);
+            }
+            if (mh == null) return false;
+            Method m = mh.getClass().getMethod("isLeftPressed");
+            return (Boolean) m.invoke(mh);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------------ логика
+
+    private static void notifyPlayer(String text) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null) {
+            mc.player.sendSystemMessage(Component.literal("[VisualMod] " + text));
+        }
+    }
+
+    /** На клиенте обычный addEffect игнорируется, нужен forceAddEffect. */
+    private static boolean forceNightVision(LocalPlayer player) {
+        MobEffectInstance inst = new MobEffectInstance(MobEffects.NIGHT_VISION, 400, 0, false, false, false);
+        try {
+            for (Method m : LivingEntity.class.getMethods()) {
+                if (m.getName().equals("forceAddEffect") && m.getParameterCount() == 2) {
+                    m.invoke(player, inst, null);
                     return true;
                 }
             }
@@ -176,127 +222,47 @@ public class VisualMod implements ClientModInitializer {
         return false;
     }
 
-    private static long getWindowHandle(Minecraft mc) {
-        try {
-            Object win = null;
-            for (String wName : new String[] {"getWindow", "window"}) {
-                try {
-                    Method wm = Minecraft.class.getMethod(wName);
-                    if (wm.getParameterCount() == 0) {
-                        win = wm.invoke(mc);
-                        break;
-                    }
-                } catch (NoSuchMethodException ignored) {
-                }
+    private static Field gammaValueField(Object option) {
+        for (Field f : option.getClass().getDeclaredFields()) {
+            if (f.getName().equals("value")) {
+                f.setAccessible(true);
+                return f;
             }
-            if (win == null) return 0L;
-
-            for (String hName : new String[] {"getWindow", "window", "handle", "address"}) {
-                try {
-                    Method hm = win.getClass().getMethod(hName);
-                    if (hm.getParameterCount() == 0) {
-                        Object val = hm.invoke(win);
-                        if (val instanceof Number num) {
-                            long handle = num.longValue();
-                            if (handle != 0L) return handle;
-                        }
-                    }
-                } catch (NoSuchMethodException ignored) {
-                }
-            }
-            for (Field f : win.getClass().getFields()) {
-                if (f.getType() == long.class || f.getType() == Long.class) {
-                    long handle = f.getLong(win);
-                    if (handle != 0L) return handle;
-                }
-            }
-        } catch (Throwable ignored) {
         }
-        return 0L;
+        return null;
     }
 
-    private static int[] getGlfwGuiMousePos(Minecraft mc, long handle) {
+    private static void setGamma(Minecraft mc, double value) {
         try {
-            double[] xpos = new double[1];
-            double[] ypos = new double[1];
-            GLFW.glfwGetCursorPos(handle, xpos, ypos);
-
-            Object win = null;
-            for (String wName : new String[] {"getWindow", "window"}) {
-                try {
-                    Method wm = Minecraft.class.getMethod(wName);
-                    if (wm.getParameterCount() == 0) {
-                        win = wm.invoke(mc);
-                        break;
-                    }
-                } catch (NoSuchMethodException ignored) {
-                }
-            }
-            int sw = 1, sh = 1, pw = 1, ph = 1;
-            if (win != null) {
-                for (String sName : new String[] {"getGuiScaledWidth", "guiScaledWidth"}) {
-                    try {
-                        Method m = win.getClass().getMethod(sName);
-                        if (m.getParameterCount() == 0) {
-                            sw = Math.max(1, ((Number) m.invoke(win)).intValue());
-                            break;
-                        }
-                    } catch (NoSuchMethodException ignored) {
-                    }
-                }
-                for (String sName : new String[] {"getGuiScaledHeight", "guiScaledHeight"}) {
-                    try {
-                        Method m = win.getClass().getMethod(sName);
-                        if (m.getParameterCount() == 0) {
-                            sh = Math.max(1, ((Number) m.invoke(win)).intValue());
-                            break;
-                        }
-                    } catch (NoSuchMethodException ignored) {
-                    }
-                }
-                for (String pName : new String[] {"getWidth", "width"}) {
-                    try {
-                        Method m = win.getClass().getMethod(pName);
-                        if (m.getParameterCount() == 0) {
-                            pw = Math.max(1, ((Number) m.invoke(win)).intValue());
-                            break;
-                        }
-                    } catch (NoSuchMethodException ignored) {
-                    }
-                }
-                for (String pName : new String[] {"getHeight", "height"}) {
-                    try {
-                        Method m = win.getClass().getMethod(pName);
-                        if (m.getParameterCount() == 0) {
-                            ph = Math.max(1, ((Number) m.invoke(win)).intValue());
-                            break;
-                        }
-                    } catch (NoSuchMethodException ignored) {
-                    }
-                }
-            }
-            int mx = (int) (xpos[0] * sw / pw);
-            int my = (int) (ypos[0] * sh / ph);
-            return new int[] {mx, my};
+            Object opt = mc.options.gamma();
+            Field f = gammaValueField(opt);
+            if (f == null) return;
+            if (savedGamma == null) savedGamma = (Double) f.get(opt);
+            f.set(opt, value);
         } catch (Throwable ignored) {
         }
-        return new int[] {0, 0};
     }
 
-    private static void notifyPlayer(String text) {
-        System.out.println("[VisualMod] " + text);
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player != null) {
-            mc.player.sendSystemMessage(Component.literal("[VisualMod] " + text));
+    private static void restoreGamma(Minecraft mc) {
+        if (savedGamma == null) return;
+        try {
+            Object opt = mc.options.gamma();
+            Field f = gammaValueField(opt);
+            if (f != null) f.set(opt, savedGamma);
+        } catch (Throwable ignored) {
         }
+        savedGamma = null;
     }
 
     private static void applyFullbright(Minecraft mc) {
         if (mc.player == null) return;
         if (fullbright) {
-            mc.player.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, 400, 0, false, false, false));
+            if (!forceNightVision(mc.player)) {
+                setGamma(mc, 16.0);
+            }
         } else {
             mc.player.removeEffect(MobEffects.NIGHT_VISION);
+            restoreGamma(mc);
         }
     }
 
@@ -395,20 +361,11 @@ public class VisualMod implements ClientModInitializer {
         if (openMenuNextTick) {
             openMenuNextTick = false;
             if (mc.player != null && getCurrentScreen(mc) == null) {
-                if (!tryOpenScreen(mc, new VisualMenuScreen())) {
-                    mc.player.sendSystemMessage(Component.literal("Menu screen API not found in this mapping"));
+                if (!openScreen(mc, new VisualMenuScreen())) {
+                    mc.player.sendSystemMessage(Component.literal("Menu: setScreen not found"));
                 }
             }
         }
-
-        long handle = getWindowHandle(mc);
-        boolean leftDown = handle != 0L && GLFW.glfwGetMouseButton(handle, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
-        Object currentScreen = getCurrentScreen(mc);
-        if (currentScreen instanceof VisualMenuScreen menuScreen && leftDown && !leftMouseWasDown) {
-            int[] pos = getGlfwGuiMousePos(mc, handle);
-            menuScreen.handleClickAt(pos[0], pos[1], 0);
-        }
-        leftMouseWasDown = leftDown;
 
         applyZoom(mc);
 
@@ -809,6 +766,7 @@ public class VisualMod implements ClientModInitializer {
         private int tab = 0; // 0 = Visuals, 1 = HUD, 2 = Unilites
         private final List<int[]> tabRects = new ArrayList<>();
         private final List<ToggleEntry> entries = new ArrayList<>();
+        private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
 
         private VisualMenuScreen() {
             super(Component.literal("Visuals"));
@@ -842,7 +800,7 @@ public class VisualMod implements ClientModInitializer {
         }
 
         @Override
-        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float a) {
+        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
             rebuildEntries();
             Font font = minecraft.font;
             int sw = width;
@@ -921,6 +879,15 @@ public class VisualMod implements ClientModInitializer {
                 roundRect(g, knobX, swY + 1, swH - 2, swH - 2, (swH - 2) / 2,
                     entry.enabled ? TOGGLE_ON_KNOB : TOGGLE_OFF_KNOB);
             }
+
+            g.text(font, "ESC - close", px + 16, py + panelH - 14, GRAY, false);
+
+            // Клик: срабатывает в момент нажатия левой кнопки, позиция мыши уже в координатах GUI
+            boolean down = isLeftDown(minecraft);
+            if (down && !leftWasDown) {
+                handleClickAt(mouseX, mouseY, 0);
+            }
+            leftWasDown = down;
         }
 
         private synchronized boolean handleClickAt(double x, double y, int button) {
@@ -929,16 +896,13 @@ public class VisualMod implements ClientModInitializer {
             if (now - lastClickTimeMs < 120) return true;
             lastClickTimeMs = now;
 
-            rebuildEntries();
             int mx = (int) x;
             int my = (int) y;
-            notifyPlayer("Click at (" + mx + ", " + my + ")");
 
             for (int i = 0; i < tabRects.size(); i++) {
                 int[] r = tabRects.get(i);
                 if (mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) {
                     tab = i;
-                    rebuildEntries();
                     return true;
                 }
             }
@@ -946,7 +910,6 @@ public class VisualMod implements ClientModInitializer {
                 if (mx >= entry.x && mx <= entry.x + entry.w
                     && my >= entry.y && my <= entry.y + entry.h) {
                     entry.onToggle.run();
-                    rebuildEntries();
                     return true;
                 }
             }
@@ -1049,3 +1012,4 @@ public class VisualMod implements ClientModInitializer {
         return Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 }
+// END OF FILE
