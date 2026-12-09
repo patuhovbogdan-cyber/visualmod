@@ -14,6 +14,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -183,7 +184,7 @@ public class VisualMod implements ClientModInitializer {
         return false;
     }
 
-    /** Зажата ли левая кнопка мыши (через встроенный обработчик мыши игры). */
+    /** Запасной способ: зажата ли левая кнопка мыши (через обработчик мыши игры). */
     private static boolean isLeftDown(Minecraft mc) {
         try {
             Object mh;
@@ -894,6 +895,7 @@ public class VisualMod implements ClientModInitializer {
 
         @Override
         public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+            super.extractRenderState(g, mouseX, mouseY, delta);
             rebuildEntries();
             Font font = minecraft.font;
             int sw = width;
@@ -975,12 +977,21 @@ public class VisualMod implements ClientModInitializer {
 
             g.text(font, "ESC - close", px + 16, py + panelH - 14, GRAY, false);
 
-            // Клик: срабатывает в момент нажатия левой кнопки, позиция мыши уже в координатах GUI
+            // Запасной способ клика (если обычный обработчик не сработал)
             boolean down = isLeftDown(minecraft);
             if (down && !leftWasDown) {
                 handleClickAt(mouseX, mouseY, 0);
             }
             leftWasDown = down;
+        }
+
+        /** Основной способ: обычный обработчик клика экрана. */
+        @Override
+        public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+            if (event.button() == 0 && handleClickAt(event.x(), event.y(), 0)) {
+                return true;
+            }
+            return super.mouseClicked(event, doubleClick);
         }
 
         private synchronized boolean handleClickAt(double x, double y, int button) {
