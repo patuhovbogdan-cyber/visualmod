@@ -52,7 +52,7 @@ public class VisualMod implements ClientModInitializer {
     private static final int ZOOM_FOV = 30;
     private static final double TARGET_BOX_RANGE = 6.0;
 
-    // Цвета (ARGB) в стиле скриншота
+    // Цвета (ARGB)
     private static final int PANEL_BG = 0xB0121218;
     private static final int MENU_BG = 0xF2121218;
     private static final int CARD_BG = 0xFF1A1922;
@@ -73,6 +73,7 @@ public class VisualMod implements ClientModInitializer {
     private static boolean hud = true;
     private static boolean zoomEnabled = false;
     private static boolean hitboxCustomizer = true;
+    private static boolean performanceBoost = false;
     private static boolean showPills = true;
     private static boolean showCompass = true;
     private static boolean showModules = true;
@@ -82,6 +83,7 @@ public class VisualMod implements ClientModInitializer {
     private static int savedFov = 70;
     private static boolean fovSaved = false;
     private static Double savedGamma = null;
+    private static final Map<String, Object> savedOptions = new LinkedHashMap<>();
     private static double hudAlpha = 1.0;
     private static double extraAlpha = 1.0;
     private static boolean openMenuNextTick = false;
@@ -184,7 +186,7 @@ public class VisualMod implements ClientModInitializer {
     /** Зажата ли левая кнопка мыши (через встроенный обработчик мыши игры). */
     private static boolean isLeftDown(Minecraft mc) {
         try {
-            Object mh = null;
+            Object mh;
             try {
                 mh = Minecraft.class.getField("mouseHandler").get(mc);
             } catch (NoSuchFieldException e) {
@@ -195,6 +197,91 @@ public class VisualMod implements ClientModInitializer {
             return (Boolean) m.invoke(mh);
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    // ------------------------------------------------------------------ оптимизация (пресет настроек)
+
+    private static Object optionInstance(Minecraft mc, String name) {
+        try {
+            Method m = mc.options.getClass().getMethod(name);
+            if (m.getParameterCount() == 0) return m.invoke(mc.options);
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * Меняет одну настройку игры через рефлексию (названия типов не важны).
+     * wanted: Integer / Double / Boolean либо null для перечислений, enumNames: подходящие имена значений.
+     */
+    private static void setOption(Minecraft mc, String name, Object wanted, String... enumNames) {
+        try {
+            Object opt = optionInstance(mc, name);
+            if (opt == null) return;
+            Method get = opt.getClass().getMethod("get");
+            Method set = opt.getClass().getMethod("set", Object.class);
+            Object cur = get.invoke(opt);
+            if (cur == null) return;
+
+            Object value = null;
+            if (cur instanceof Enum<?> en) {
+                Object[] consts = en.getDeclaringClass().getEnumConstants();
+                for (Object c : consts) {
+                    for (String n : enumNames) {
+                        if (((Enum<?>) c).name().equalsIgnoreCase(n)) {
+                            value = c;
+                            break;
+                        }
+                    }
+                    if (value != null) break;
+                }
+            } else if (wanted != null && cur.getClass() == wanted.getClass()) {
+                value = wanted;
+            }
+            if (value == null) return;
+
+            savedOptions.putIfAbsent(name, cur);
+            set.invoke(opt, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void applyPerformance(Minecraft mc, boolean on) {
+        if (on) {
+            savedOptions.clear();
+            setOption(mc, "renderDistance", 6);
+            setOption(mc, "simulationDistance", 5);
+            setOption(mc, "entityDistanceScaling", 0.5);
+            setOption(mc, "particles", null, "MINIMAL", "DECREASED");
+            setOption(mc, "cloudStatus", null, "OFF");
+            setOption(mc, "graphicsMode", null, "FAST");
+            setOption(mc, "ambientOcclusion", false, "OFF", "NONE");
+            setOption(mc, "entityShadows", false);
+            setOption(mc, "biomeBlendRadius", 0);
+            setOption(mc, "framerateLimit", 260);
+            setOption(mc, "enableVsync", false);
+        } else {
+            for (Map.Entry<String, Object> e : savedOptions.entrySet()) {
+                try {
+                    Object opt = optionInstance(mc, e.getKey());
+                    if (opt == null) continue;
+                    Method set = opt.getClass().getMethod("set", Object.class);
+                    set.invoke(opt, e.getValue());
+                } catch (Throwable ignored) {
+                }
+            }
+            savedOptions.clear();
+        }
+    }
+
+    private static void togglePerformance() {
+        performanceBoost = !performanceBoost;
+        applyPerformance(Minecraft.getInstance(), performanceBoost);
+        if (performanceBoost) {
+            notifyPlayer("Performance Boost -> ON (" + savedOptions.size() + " settings)");
+        } else {
+            notifyPlayer("Performance Boost -> OFF (settings restored)");
         }
     }
 
@@ -350,6 +437,10 @@ public class VisualMod implements ClientModInitializer {
         zoomEnabled = false;
         applyZoom(mc);
         applyFullbright(mc);
+        if (performanceBoost) {
+            performanceBoost = false;
+            applyPerformance(mc, false);
+        }
         notifyPlayer("All visuals disabled");
     }
 
@@ -685,6 +776,7 @@ public class VisualMod implements ClientModInitializer {
         if (fullbright) list.add("Fullbright");
         if (zoomEnabled) list.add("Zoom");
         if (hitboxCustomizer) list.add("Hitbox");
+        if (performanceBoost) list.add("Boost");
         list.add(mc.options.mainHand().get() == HumanoidArm.LEFT ? "Hand: Left" : "Hand: Right");
         list.sort((s1, s2) -> Integer.compare(font.width(s2), font.width(s1)));
 
@@ -760,7 +852,7 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ меню в стиле скриншота
+    // ------------------------------------------------------------------ меню
 
     private static final class VisualMenuScreen extends Screen {
         private int tab = 0; // 0 = Visuals, 1 = HUD, 2 = Unilites
@@ -786,6 +878,7 @@ public class VisualMod implements ClientModInitializer {
                     mc.options.mainHand().get() == HumanoidArm.LEFT, VisualMod::toggleCustomHand));
                 entries.add(new ToggleEntry("Hitbox Customizer", hitboxCustomizer, VisualMod::toggleHitbox));
                 entries.add(new ToggleEntry("Zoom", zoomEnabled, VisualMod::toggleZoom));
+                entries.add(new ToggleEntry("Performance Boost", performanceBoost, VisualMod::togglePerformance));
             } else if (tab == 1) {
                 entries.add(new ToggleEntry("HUD Master", hud, VisualMod::toggleHudMaster));
                 entries.add(new ToggleEntry("Pills (FPS / Coords)", showPills, VisualMod::togglePills));
