@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Text.Json;
 using CmlLib.Core;
 using CmlLib.Core.Auth;
@@ -22,8 +21,8 @@ internal static class Program
 internal sealed class MainForm : Form
 {
     private const string McVersion = "26.3";
-    private const string ModFileName = "visualmod.jar"; // имя файла в папке mods
-    // Ссылка на jar мода (например, GitHub Release или ваш хостинг). ЗАМЕНИТЕ на свою.
+    private const string ModFileName = "visualmod.jar";
+    // Ссылка на jar мода (в сборке OWNER/REPO заменяется на ваш репозиторий автоматически).
     private const string ModUrl = "https://github.com/OWNER/REPO/releases/latest/download/visualmod.jar";
     private const int RamMb = 4096;
 
@@ -84,6 +83,7 @@ internal sealed class MainForm : Form
         }
 
         _playBtn.Enabled = false;
+        _bar.Style = ProgressBarStyle.Marquee;
         try
         {
             SaveSettings();
@@ -102,21 +102,14 @@ internal sealed class MainForm : Form
             await DownloadModAsync(modsDir);
             await EnsureFabricApiAsync(modsDir);
 
-            var fileProgress = new Progress<InstallerProgressChangedEventArgs>(e =>
-            {
-                _bar.Maximum = Math.Max(e.TotalTasks, 1);
-                _bar.Value = Math.Min(e.ProgressedTasks, _bar.Maximum);
-                SetStatus($"{e.Name} ({e.ProgressedTasks}/{e.TotalTasks})");
-            });
-
             var option = new MLaunchOption
             {
                 Session = MSession.CreateOfflineSession(name),
                 MaximumRamMb = RamMb,
             };
 
-            SetStatus("Установка игры и запуск...");
-            var process = await launcher.InstallAndBuildProcessAsync(versionName, option, fileProgress);
+            SetStatus("Установка игры и запуск (первый раз долго)...");
+            var process = await launcher.InstallAndBuildProcessAsync(versionName, option);
             process.StartInfo.WorkingDirectory = GameDir;
             process.StartInfo.CreateNoWindow = true;
             process.StartInfo.UseShellExecute = false;
@@ -129,6 +122,7 @@ internal sealed class MainForm : Form
         catch (Exception ex)
         {
             SetStatus("Ошибка");
+            _bar.Style = ProgressBarStyle.Blocks;
             MessageBox.Show(ex.ToString(), "Ошибка");
             _playBtn.Enabled = true;
         }
@@ -151,7 +145,7 @@ internal sealed class MainForm : Form
         catch (Exception ex)
         {
             if (File.Exists(temp)) File.Delete(temp);
-            // Если скачать не вышло, но старая версия уже лежит в mods — продолжаем с ней
+            // Если скачать не вышло, но старая версия уже лежит в mods, продолжаем с ней
             if (!File.Exists(target))
                 throw new InvalidOperationException($"Не удалось скачать мод с {ModUrl}: {ex.Message}");
         }
@@ -184,3 +178,4 @@ internal sealed class MainForm : Form
         await File.WriteAllBytesAsync(Path.Combine(modsDir, fileName), bytes);
     }
 }
+// END OF FILE
