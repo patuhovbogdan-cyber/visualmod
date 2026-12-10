@@ -1139,3 +1139,36 @@ public class VisualMod implements ClientModInitializer {
     }
 }
 // END OF FILE
+// ------------------------------------------------------------------ render tweaks
+
+    public static boolean renderTweaksEnabled = true;
+    public static boolean hideFireOverlay = true;
+    public static boolean hideBadEffects = true;
+
+    public static boolean shouldHideFireOverlay() {
+        return renderTweaksEnabled && hideFireOverlay;
+    }
+
+    public static boolean shouldHideBadEffects() {
+        return renderTweaksEnabled && hideBadEffects;
+    }
+
+    public static boolean isBadEffect(Object mobEffectInstance) {
+        if (!shouldHideBadEffects() || mobEffectInstance == null) return false;
+        try {
+            Object effect = mobEffectInstance.getClass().getMethod("getEffect").invoke(mobEffectInstance);
+            if (effect == null) return false;
+            Object category = effect.getClass().getMethod("getCategory").invoke(effect);
+            if (category != null && category.toString().toUpperCase().contains("HARMFUL")) {
+                return true;
+            }
+            String idStr = effect.toString().toLowerCase();
+            return idStr.contains("blindness")
+                || idStr.contains("nausea")
+                || idStr.contains("darkness")
+                || idStr.contains("wither")
+                || idStr.contains("poison");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
