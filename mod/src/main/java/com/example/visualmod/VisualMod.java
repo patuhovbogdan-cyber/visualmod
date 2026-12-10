@@ -96,6 +96,8 @@ public class VisualMod implements ClientModInitializer {
     private static int lastEventY = 0;
     private static int lastMouseX = 0;
     private static int lastMouseY = 0;
+    private static int lastButton = -1;
+    private static int toggleCount = 0;
 
     // Информация о существе под прицелом
     private static LivingEntity targetEntity = null;
@@ -982,7 +984,8 @@ public class VisualMod implements ClientModInitializer {
             }
 
             g.text(font, "ESC - close   clicks: " + clickEvents
-                + "  event: " + lastEventX + "," + lastEventY
+                + "  btn: " + lastButton
+                + "  toggles: " + toggleCount
                 + "  mouse: " + lastMouseX + "," + lastMouseY,
                 px + 16, py + panelH - 14, GRAY, false);
 
@@ -994,16 +997,15 @@ public class VisualMod implements ClientModInitializer {
             leftWasDown = down;
         }
 
-        /** Основной способ: обычный обработчик клика. Позицию берём из отрисовки (она в нужном масштабе). */
+        /** Основной способ: обычный обработчик клика. Номер кнопки не проверяем (в 26.3 он мог измениться). */
         @Override
         public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
             clickEvents++;
             lastEventX = (int) event.x();
             lastEventY = (int) event.y();
-            if (event.button() == 0) {
-                if (handleClickAt(lastMouseX, lastMouseY)) return true;
-                if (handleClickAt(lastEventX, lastEventY)) return true;
-            }
+            lastButton = event.button();
+            if (handleClickAt(lastMouseX, lastMouseY)) return true;
+            if (handleClickAt(lastEventX, lastEventY)) return true;
             return super.mouseClicked(event, doubleClick);
         }
 
@@ -1012,14 +1014,20 @@ public class VisualMod implements ClientModInitializer {
             for (int i = 0; i < tabRects.size(); i++) {
                 int[] r = tabRects.get(i);
                 if (mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) {
-                    if (!debounce()) tab = i;
+                    if (!debounce()) {
+                        tab = i;
+                        toggleCount++;
+                    }
                     return true;
                 }
             }
             for (ToggleEntry entry : entries) {
                 if (mx >= entry.x && mx <= entry.x + entry.w
                     && my >= entry.y && my <= entry.y + entry.h) {
-                    if (!debounce()) entry.onToggle.run();
+                    if (!debounce()) {
+                        entry.onToggle.run();
+                        toggleCount++;
+                    }
                     return true;
                 }
             }
@@ -1029,7 +1037,7 @@ public class VisualMod implements ClientModInitializer {
         /** true, если с прошлого срабатывания прошло слишком мало времени (защита от двойного клика). */
         private boolean debounce() {
             long now = System.currentTimeMillis();
-            if (now - lastClickTimeMs < 150) return true;
+            if (now - lastClickTimeMs < 350) return true;
             lastClickTimeMs = now;
             return false;
         }
