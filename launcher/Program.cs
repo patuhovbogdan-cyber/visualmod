@@ -123,7 +123,7 @@ internal sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = $"Visual Mod Launcher — {McVersion}";
+        Text = $"ThunderVisual Launcher — {McVersion}";
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
@@ -483,7 +483,7 @@ internal sealed class MainForm : Form
         using (var br = new LinearGradientBrush(logo, curA, curB, 45f))
             FillRound(g, logo, 12, br);
         Txt(g, "V", fLogo, Color.White, logo, StringAlignment.Center);
-        Txt(g, "VISUAL MOD", fBrand, Color.White, new RectangleF(78, 30, 140, 22));
+        Txt(g, "THUNDERVISUAL", fBrand, Color.White, new RectangleF(78, 30, 140, 22));
         Txt(g, "LAUNCHER", fTiny, Muted, new RectangleF(78, 50, 140, 18));
 
         string[] names = { "Играть", "Мод", "Настройки" };
@@ -558,7 +558,7 @@ internal sealed class MainForm : Form
         Txt(g, busy ? "ИДЁТ ЗАПУСК" : "ГОТОВ К ЗАПУСКУ", fTiny, Color.White, new RectangleF(CX + 32, 66, 150, 28));
 
         // заголовок
-        GradTxt(g, "Visual Mod", fTitle, new RectangleF(CX, 104, CW, 76));
+        GradTxt(g, "ThunderVisual", fTitle, new RectangleF(CX, 104, CW, 76));
         Txt(g, "Шейдеры, свечение и плавные анимации — всё в один клик.",
             fBody, Muted, new RectangleF(CX, 184, CW, 28));
 
