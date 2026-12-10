@@ -7,15 +7,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>VisualModLauncher</AssemblyName>
-
-    <!-- Сборка в один .exe при dotnet publish -->
-    <PublishSingleFile>true</PublishSingleFile>
-    <SelfContained>true</SelfContained>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
   </PropertyGroup>
-
-  <ItemGroup>
-    <PackageReference Include="CmlLib.Core" Version="4.1.0" />
-  </ItemGroup>
 
 </Project>
