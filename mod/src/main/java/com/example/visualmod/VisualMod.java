@@ -1289,7 +1289,85 @@ public class VisualMod implements ClientModInitializer {
         private int[] popupRect = null;
         private SettingRow dragRow = null;
         private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
+        // ---- конфиги (слоты) ----
+        private final List<int[]> slotHits = new ArrayList<>(); // {x, y, w, h, слот, действие}
+        private int confirmDelSlot = -1;
+        private long confirmDelAt = 0L;
+        private String cfgMsg = "";
+        private long cfgMsgAt = 0L;
 
+        private void flash(String text) {
+            cfgMsg = text;
+            cfgMsgAt = System.currentTimeMillis();
+        }
+
+        private void cfgButton(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
+                               String label, boolean enabled, int mx, int my) {
+            boolean hov = enabled && mx >= x && mx <= x + w && my >= y && my <= y + h;
+            int bg = !enabled ? 0xFF201F29 : (hov ? accA() : 0xFF2D2B38);
+            roundRect(g, x, y, w, h, 4, bg);
+            int col = !enabled ? 0xFF4B4958 : (hov ? DARK : WHITE);
+            g.text(font, label, x + (w - font.width(label)) / 2, y + (h - 9) / 2, col, false);
+        }
+
+        private void drawConfigSlots(GuiGraphicsExtractor g, Font font, int x0, int y0, int totalW,
+                                     int mouseX, int mouseY) {
+            slotHits.clear();
+            if (confirmDelSlot >= 0 && System.currentTimeMillis() - confirmDelAt > 3000L) {
+                confirmDelSlot = -1;
+            }
+            int gapX = 12;
+            int gapY = 8;
+            int cardH = 44;
+            int cardW = (totalW - gapX) / 2;
+            for (int i = 0; i < CONFIG_SLOTS; i++) {
+                int slot = i + 1;
+                int cx = x0 + (i % 2) * (cardW + gapX);
+                int cy = y0 + (i / 2) * (cardH + gapY);
+                boolean exists = configExists(slot);
+
+                roundRect(g, cx, cy, cardW, cardH, 6, CARD_BG);
+                if (exists) {
+                    g.fill(cx + 1, cy + 8, cx + 3, cy + cardH - 8, accA());
+                }
+                g.text(font, "Config " + slot, cx + 10, cy + 8, exists ? WHITE : GRAY, false);
+                g.text(font, exists ? configDate(slot) : "Empty", cx + 10, cy + 26, GRAY, false);
+
+                int bw = 34;
+                int bh = 16;
+                int by = cy + (cardH - bh) / 2;
+                int xDel = cx + cardW - 8 - bw;
+                int xLoad = xDel - 6 - bw;
+                int xSave = xLoad - 6 - bw;
+
+                cfgButton(g, font, xSave, by, bw, bh, "Save", true, mouseX, mouseY);
+                cfgButton(g, font, xLoad, by, bw, bh, "Load", exists, mouseX, mouseY);
+                cfgButton(g, font, xDel, by, bw, bh, confirmDelSlot == slot ? "Sure?" : "Del", exists, mouseX, mouseY);
+
+                slotHits.add(new int[] {xSave, by, bw, bh, slot, 0});
+                if (exists) {
+                    slotHits.add(new int[] {xLoad, by, bw, bh, slot, 1});
+                    slotHits.add(new int[] {xDel, by, bw, bh, slot, 2});
+                }
+            }
+        }
+
+        private void runSlotAction(int slot, int action) {
+            if (action == 0) {
+                confirmDelSlot = -1;
+                flash(saveConfig(slot) ? "Config " + slot + " saved" : "Config " + slot + ": save failed");
+            } else if (action == 1) {
+                confirmDelSlot = -1;
+                flash(loadConfig(slot) ? "Config " + slot + " loaded" : "Config " + slot + ": load failed");
+            } else if (confirmDelSlot == slot) {
+                deleteConfig(slot);
+                confirmDelSlot = -1;
+                flash("Config " + slot + " deleted");
+            } else {
+                confirmDelSlot = slot;
+                confirmDelAt = System.currentTimeMillis();
+            }
+        }
         private VisualMenuScreen() {
             super(Component.literal("Visuals"));
         }
@@ -1319,7 +1397,7 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Modules List", showModules, VisualMod::toggleModules, null));
                 entries.add(new ToggleEntry("Armor Durability", showArmor, VisualMod::toggleArmor, null));
                 entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud, "target"));
-            } else {
+    } else if (tab == 2) {
                 entries.add(new ToggleEntry("Reset HUD Offsets", false, VisualMod::resetHudOffsets, null));
                 entries.add(new ToggleEntry("Reset All Settings", false, VisualMod::resetAllSettings, null));
                 entries.add(new ToggleEntry("Disable All Visuals", false, VisualMod::disableAllVisuals, null));
@@ -1341,7 +1419,7 @@ public class VisualMod implements ClientModInitializer {
             int cols = 2;
             int cardH = 26;
             int gapY = 8;
-            int gridRows = Math.max(1, (entries.size() + cols - 1) / cols);
+            int gridRows = tab == 3 ? 5 : Math.max(1, (entries.size() + cols - 1) / cols);
             int panelW = Math.min(sw - 24, 520);
             int panelH = Math.min(sh - 24, 38 + gridRows * (cardH + gapY) + 28);
             int px = (sw - panelW) / 2;
@@ -1358,7 +1436,7 @@ public class VisualMod implements ClientModInitializer {
             }
 
             tabRects.clear();
-            String[] tabs = {"Visuals", "HUD", "Unilites"};
+            String[] tabs = {"Visuals", "HUD", "Unilites", "Settings"};
             int tx = px + 36;
             for (int i = 0; i < tabs.length; i++) {
                 int w = font.width(tabs[i]);
@@ -1416,8 +1494,15 @@ public class VisualMod implements ClientModInitializer {
                     entry.enabled ? accA() : TOGGLE_OFF_KNOB);
             }
 
-            g.text(font, "LMB toggle   |   RMB settings   |   ESC close   |   clicks: " + clickEvents,
-                px + 16, py + panelH - 14, GRAY, false);
+                        boolean recentMsg = tab == 3 && System.currentTimeMillis() - cfgMsgAt < 3000L;
+            if (tab == 3) {
+                drawConfigSlots(g, font, px + 16, gridTop, panelW - 32, mouseX, mouseY);
+            }
+            String footer = tab == 3
+                ? (recentMsg ? cfgMsg : "Save = store current setup   |   Load = apply   |   Del = erase (click twice)")
+                : "LMB toggle   |   RMB settings   |   ESC close   |   clicks: " + clickEvents;
+            g.text(font, footer, px + 16, py + panelH - 14, recentMsg ? GREEN : GRAY, false);
+                
 
             drawPopup(g, font, mouseX, mouseY);
 
@@ -1575,7 +1660,15 @@ public class VisualMod implements ClientModInitializer {
                     return true;
                 }
             }
-
+            if (tab == 3) {
+                for (int[] hit : slotHits) {
+                    if (mx >= hit[0] && mx <= hit[0] + hit[2] && my >= hit[1] && my <= hit[1] + hit[3]) {
+                        if (debounce()) return true;
+                        runSlotAction(hit[4], hit[5]);
+                        return true;
+                    }
+                }
+            }
             for (ToggleEntry entry : entries) {
                 if (mx >= entry.x && mx <= entry.x + entry.w
                     && my >= entry.y && my <= entry.y + entry.h) {
@@ -1607,7 +1700,139 @@ public class VisualMod implements ClientModInitializer {
     }
 
     // ------------------------------------------------------------------ сохранение
+    // ------------------------------------------------------------------ конфиги (слоты)
 
+    private static final int CONFIG_SLOTS = 6;
+
+    private static Path configSlotPath(int slot) {
+        return FabricLoader.getInstance().getConfigDir().resolve("visualmod_config_" + slot + ".properties");
+    }
+
+    private static boolean configExists(int slot) {
+        return Files.exists(configSlotPath(slot));
+    }
+
+    private static String configDate(int slot) {
+        try {
+            long ms = Files.getLastModifiedTime(configSlotPath(slot)).toMillis();
+            return java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(
+                java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(ms), java.time.ZoneId.systemDefault()));
+        } catch (Exception e) {
+            return "saved";
+        }
+    }
+
+    private static void putFlag(Properties p, String key, boolean value) {
+        p.setProperty("f." + key, String.valueOf(value));
+    }
+
+    private static boolean getFlag(Properties p, String key, boolean def) {
+        String v = p.getProperty("f." + key);
+        return v == null ? def : Boolean.parseBoolean(v.trim());
+    }
+
+    private static boolean saveConfig(int slot) {
+        Properties p = new Properties();
+        for (Setting st : SETTINGS.values()) {
+            p.setProperty("s." + st.id, String.valueOf(st.value));
+        }
+        putFlag(p, "fullbright", fullbright);
+        putFlag(p, "hud", hud);
+        putFlag(p, "zoom", zoomEnabled);
+        putFlag(p, "hitbox", hitboxCustomizer);
+        putFlag(p, "performance", performanceBoost);
+        putFlag(p, "renderTweaks", renderTweaks);
+        putFlag(p, "keystrokes", keystrokes);
+        putFlag(p, "worldTweaks", worldTweaks);
+        putFlag(p, "pills", showPills);
+        putFlag(p, "compass", showCompass);
+        putFlag(p, "modules", showModules);
+        putFlag(p, "armor", showArmor);
+        putFlag(p, "targetHud", showTargetHud);
+        for (Map.Entry<String, int[]> en : offsets.entrySet()) {
+            p.setProperty("o." + en.getKey() + ".x", String.valueOf(en.getValue()[0]));
+            p.setProperty("o." + en.getKey() + ".y", String.valueOf(en.getValue()[1]));
+        }
+        try {
+            Path path = configSlotPath(slot);
+            Files.createDirectories(path.getParent());
+            try (OutputStream out = Files.newOutputStream(path)) {
+                p.store(out, "ThunderVisual config " + slot);
+            }
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    private static boolean loadConfig(int slot) {
+        Path path = configSlotPath(slot);
+        if (!Files.exists(path)) return false;
+        Properties p = new Properties();
+        try (InputStream in = Files.newInputStream(path)) {
+            p.load(in);
+        } catch (Exception ex) {
+            return false;
+        }
+
+        Minecraft mc = Minecraft.getInstance();
+
+        for (Setting st : SETTINGS.values()) {
+            String v = p.getProperty("s." + st.id);
+            if (v == null) continue;
+            try {
+                st.value = Math.max(st.min, Math.min(st.max, Integer.parseInt(v.trim())));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        for (String key : offsets.keySet()) {
+            try {
+                int ox = Integer.parseInt(p.getProperty("o." + key + ".x", "0").trim());
+                int oy = Integer.parseInt(p.getProperty("o." + key + ".y", "0").trim());
+                offsets.put(key, new int[] {ox, oy});
+            } catch (NumberFormatException ignored) {
+            }
+        }
+
+        fullbright = getFlag(p, "fullbright", fullbright);
+        hud = getFlag(p, "hud", hud);
+        zoomEnabled = getFlag(p, "zoom", zoomEnabled);
+        hitboxCustomizer = getFlag(p, "hitbox", hitboxCustomizer);
+        renderTweaks = getFlag(p, "renderTweaks", renderTweaks);
+        keystrokes = getFlag(p, "keystrokes", keystrokes);
+        worldTweaks = getFlag(p, "worldTweaks", worldTweaks);
+        showPills = getFlag(p, "pills", showPills);
+        showCompass = getFlag(p, "compass", showCompass);
+        showModules = getFlag(p, "modules", showModules);
+        showArmor = getFlag(p, "armor", showArmor);
+        showTargetHud = getFlag(p, "targetHud", showTargetHud);
+        boolean wantPerf = getFlag(p, "performance", performanceBoost);
+
+        applyFullbright(mc);
+        applyZoom(mc);
+        if (wantPerf != performanceBoost) {
+            performanceBoost = wantPerf;
+            if (wantPerf) {
+                savedOptions.clear();
+                applyPerformance(mc, true);
+            } else {
+                applyPerformance(mc, false);
+            }
+        } else if (performanceBoost) {
+            applyPerformance(mc, true);
+        }
+
+        saveSettings();
+        saveOffsets();
+        return true;
+    }
+
+    private static void deleteConfig(int slot) {
+        try {
+            Files.deleteIfExists(configSlotPath(slot));
+        } catch (Exception ignored) {
+        }
+    }
     private static Path configPath() {
         return FabricLoader.getInstance().getConfigDir().resolve("visualmod_hud.properties");
     }
