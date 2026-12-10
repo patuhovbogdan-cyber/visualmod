@@ -75,6 +75,7 @@ public class VisualMod implements ClientModInitializer {
     private static boolean zoomEnabled = false;
     private static boolean hitboxCustomizer = true;
     private static boolean performanceBoost = false;
+    private static boolean renderTweaks = false;
     private static boolean showPills = true;
     private static boolean showCompass = true;
     private static boolean showModules = true;
@@ -208,6 +209,55 @@ public class VisualMod implements ClientModInitializer {
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    // ------------------------------------------------------------------ Render Tweaks
+
+    private static Object nauseaHolder = null;
+    private static boolean nauseaLooked = false;
+
+    /** Убирает с экрана картинку огня: сбрасывает признак горения у клиентской копии игрока. */
+    private static void clearFireVisual(LocalPlayer player) {
+        try {
+            for (Method m : player.getClass().getMethods()) {
+                if (m.getName().equals("setSharedFlagOnFire") && m.getParameterCount() == 1) {
+                    m.invoke(player, false);
+                } else if (m.getName().equals("clearFire") && m.getParameterCount() == 0) {
+                    m.invoke(player);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Убирает на клиенте эффект тошноты, чтобы экран не качался и не искажался. */
+    private static void clearNausea(LocalPlayer player) {
+        try {
+            if (!nauseaLooked) {
+                nauseaLooked = true;
+                for (String n : new String[] {"NAUSEA", "CONFUSION"}) {
+                    try {
+                        nauseaHolder = MobEffects.class.getField(n).get(null);
+                        if (nauseaHolder != null) break;
+                    } catch (NoSuchFieldException ignored) {
+                    }
+                }
+            }
+            if (nauseaHolder == null) return;
+            for (Method m : player.getClass().getMethods()) {
+                if (m.getName().equals("removeEffect") && m.getParameterCount() == 1
+                    && m.getParameterTypes()[0].isAssignableFrom(nauseaHolder.getClass())) {
+                    m.invoke(player, nauseaHolder);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void toggleRenderTweaks() {
+        renderTweaks = !renderTweaks;
+        notifyPlayer("Render Tweaks -> " + (renderTweaks ? "ON (no fire overlay, no nausea wobble)" : "OFF"));
     }
 
     // ------------------------------------------------------------------ оптимизация (пресет настроек)
@@ -445,6 +495,7 @@ public class VisualMod implements ClientModInitializer {
         fullbright = false;
         hitboxCustomizer = false;
         zoomEnabled = false;
+        renderTweaks = false;
         applyZoom(mc);
         applyFullbright(mc);
         if (performanceBoost) {
@@ -472,6 +523,11 @@ public class VisualMod implements ClientModInitializer {
 
         LocalPlayer player = mc.player;
         if (player == null) return;
+
+        if (renderTweaks) {
+            clearFireVisual(player);
+            clearNausea(player);
+        }
 
         LivingEntity closest = null;
         double closestDist = TARGET_BOX_RANGE;
@@ -787,6 +843,7 @@ public class VisualMod implements ClientModInitializer {
         if (zoomEnabled) list.add("Zoom");
         if (hitboxCustomizer) list.add("Hitbox");
         if (performanceBoost) list.add("Boost");
+        if (renderTweaks) list.add("Tweaks");
         list.add(mc.options.mainHand().get() == HumanoidArm.LEFT ? "Hand: Left" : "Hand: Right");
         list.sort((s1, s2) -> Integer.compare(font.width(s2), font.width(s1)));
 
@@ -889,6 +946,7 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Hitbox Customizer", hitboxCustomizer, VisualMod::toggleHitbox));
                 entries.add(new ToggleEntry("Zoom", zoomEnabled, VisualMod::toggleZoom));
                 entries.add(new ToggleEntry("Performance Boost", performanceBoost, VisualMod::togglePerformance));
+                entries.add(new ToggleEntry("Render Tweaks", renderTweaks, VisualMod::toggleRenderTweaks));
             } else if (tab == 1) {
                 entries.add(new ToggleEntry("HUD Master", hud, VisualMod::toggleHudMaster));
                 entries.add(new ToggleEntry("Pills (FPS / Coords)", showPills, VisualMod::togglePills));
@@ -1139,36 +1197,3 @@ public class VisualMod implements ClientModInitializer {
     }
 }
 // END OF FILE
-// ------------------------------------------------------------------ render tweaks
-
-    public static boolean renderTweaksEnabled = true;
-    public static boolean hideFireOverlay = true;
-    public static boolean hideBadEffects = true;
-
-    public static boolean shouldHideFireOverlay() {
-        return renderTweaksEnabled && hideFireOverlay;
-    }
-
-    public static boolean shouldHideBadEffects() {
-        return renderTweaksEnabled && hideBadEffects;
-    }
-
-    public static boolean isBadEffect(Object mobEffectInstance) {
-        if (!shouldHideBadEffects() || mobEffectInstance == null) return false;
-        try {
-            Object effect = mobEffectInstance.getClass().getMethod("getEffect").invoke(mobEffectInstance);
-            if (effect == null) return false;
-            Object category = effect.getClass().getMethod("getCategory").invoke(effect);
-            if (category != null && category.toString().toUpperCase().contains("HARMFUL")) {
-                return true;
-            }
-            String idStr = effect.toString().toLowerCase();
-            return idStr.contains("blindness")
-                || idStr.contains("nausea")
-                || idStr.contains("darkness")
-                || idStr.contains("wither")
-                || idStr.contains("poison");
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
