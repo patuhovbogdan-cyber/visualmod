@@ -761,7 +761,7 @@ public class VisualMod implements ClientModInitializer {
             setSelectedSlot(player, slot);
         }
         mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-        player.swing(InteractionHand.MAIN_HAND);
+
 
         if (current != slot && current >= 0 && S("pearl.back") == 1) {
             pearlRestoreSlot = current;
