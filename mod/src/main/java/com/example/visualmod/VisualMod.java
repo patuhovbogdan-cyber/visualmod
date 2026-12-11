@@ -26,6 +26,8 @@ import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -162,7 +164,7 @@ public class VisualMod implements ClientModInitializer {
 
         reg("compass", Setting.slider("compass.width", "Width", 120, 260, 170, " px"));
         reg("target", Setting.slider("target.hold", "Hold Time", 1, 8, 2, " s"));
-    }
+    }        reg("pearl", Setting.toggle("pearl.back", "Switch Back", true));
 
     private static int S(String id) {
         Setting s = SETTINGS.get(id);
@@ -184,7 +186,8 @@ public class VisualMod implements ClientModInitializer {
     private static boolean showModules = true;
     private static boolean showArmor = true;
     private static boolean showTargetHud = true;
-
+    private static boolean clickPearl = false;
+    private static KeyMapping pearlKey;
     private static int savedFov = 70;
     private static boolean fovSaved = false;
     private static Double savedGamma = null;
@@ -239,7 +242,8 @@ public class VisualMod implements ClientModInitializer {
 
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.menu", InputConstants.KEY_RSHIFT, category));
-
+        pearlKey = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.pearl", -1, category));
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
         HudElementRegistry.attachElementBefore(
@@ -746,7 +750,91 @@ public class VisualMod implements ClientModInitializer {
             applyPerformance(Minecraft.getInstance(), true);
         }
     }
+    // ------------------------------------------------------------------ Click Pearl
 
+    private static int getSelectedSlot(Object inv) {
+        try {
+            return (Integer) inv.getClass().getMethod("getSelectedSlot").invoke(inv);
+        } catch (Throwable ignored) {
+        }
+        try {
+            return inv.getClass().getField("selected").getInt(inv);
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+    private static boolean setSelectedSlot(Object inv, int slot) {
+        try {
+            inv.getClass().getMethod("setSelectedSlot", int.class).invoke(inv, slot);
+            return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            inv.getClass().getField("selected").setInt(inv, slot);
+            return true;
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static boolean useHand(Minecraft mc, LocalPlayer player, InteractionHand hand) {
+        try {
+            Object gm = mc.gameMode;
+            for (Method m : gm.getClass().getMethods()) {
+                if (m.getName().equals("useItem") && m.getParameterCount() == 2
+                    && m.getParameterTypes()[1] == InteractionHand.class) {
+                    m.invoke(gm, player, hand);
+                    player.swing(hand);
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static void throwPearl(Minecraft mc, LocalPlayer player) {
+        if (mc.gameMode == null) return;
+        Object inv = player.getInventory();
+        int original = getSelectedSlot(inv);
+        if (original < 0) {
+            notifyPlayer("Click Pearl: can't read the selected slot");
+            return;
+        }
+
+        int slot = -1;
+        if (original < 9 && player.getInventory().getItem(original).is(Items.ENDER_PEARL)) {
+            slot = original;
+        } else {
+            for (int i = 0; i < 9; i++) {
+                if (player.getInventory().getItem(i).is(Items.ENDER_PEARL)) {
+                    slot = i;
+                    break;
+                }
+            }
+        }
+
+        if (slot >= 0) {
+            if (slot != original && !setSelectedSlot(inv, slot)) {
+                notifyPlayer("Click Pearl: can't switch slot");
+                return;
+            }
+            useHand(mc, player, InteractionHand.MAIN_HAND);
+            if (slot != original && S("pearl.back") == 1) {
+                setSelectedSlot(inv, original);
+            }
+        } else if (player.getOffhandItem().is(Items.ENDER_PEARL)) {
+            useHand(mc, player, InteractionHand.OFF_HAND);
+        } else {
+            notifyPlayer("Click Pearl: no ender pearl in hotbar");
+        }
+    }
+
+    private static void toggleClickPearl() {
+        clickPearl = !clickPearl;
+        notifyPlayer("Click Pearl -> " + onOff(clickPearl));
+    }
     private static void tick(Minecraft mc) {
         while (menuKey.consumeClick()) {
             openMenuNextTick = true;
@@ -766,6 +854,13 @@ public class VisualMod implements ClientModInitializer {
         LocalPlayer player = mc.player;
         if (player == null) return;
 
+        boolean pearlPressed = false;
+        while (pearlKey.consumeClick()) {
+            pearlPressed = true;
+        }
+        if (pearlPressed && clickPearl && getCurrentScreen(mc) == null) {
+            throwPearl(mc, player);
+        }
         if (renderTweaks) {
             if (S("tweaks.fire") == 1) clearFireVisual(player);
             if (S("tweaks.nausea") == 1) clearNausea(player);
@@ -1109,7 +1204,7 @@ public class VisualMod implements ClientModInitializer {
         if (performanceBoost) list.add("Boost");
         if (renderTweaks) list.add("Tweaks");
         if (worldTweaks) list.add("World");
-        list.add(mc.options.mainHand().get() == HumanoidArm.LEFT ? "Hand: Left" : "Hand: Right");
+        if (clickPearl) list.add("Pearl");        list.add(mc.options.mainHand().get() == HumanoidArm.LEFT ? "Hand: Left" : "Hand: Right");
         list.sort((s1, s2) -> Integer.compare(font.width(s2), font.width(s1)));
 
         int[] o = off("modules");
@@ -1397,7 +1492,7 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Modules List", showModules, VisualMod::toggleModules, null));
                 entries.add(new ToggleEntry("Armor Durability", showArmor, VisualMod::toggleArmor, null));
                 entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud, "target"));
-    } else if (tab == 2) {
+    } else if (tab == 2) {                entries.add(new ToggleEntry("Click Pearl", clickPearl, VisualMod::toggleClickPearl, "pearl"));
                 entries.add(new ToggleEntry("Reset HUD Offsets", false, VisualMod::resetHudOffsets, null));
                 entries.add(new ToggleEntry("Reset All Settings", false, VisualMod::resetAllSettings, null));
                 entries.add(new ToggleEntry("Disable All Visuals", false, VisualMod::disableAllVisuals, null));
