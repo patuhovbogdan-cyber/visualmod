@@ -786,7 +786,10 @@ public class VisualMod implements ClientModInitializer {
                 if (m.getName().equals("useItem") && m.getParameterCount() == 2
                     && m.getParameterTypes()[1] == InteractionHand.class) {
                     m.invoke(gm, player, hand);
-                    player.swing(hand);
+                                        try {
+                        player.getClass().getMethod("swing", InteractionHand.class).invoke(player, hand);
+                    } catch (Throwable ignored) {
+                    }
                     return true;
                 }
             }
