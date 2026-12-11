@@ -245,7 +245,7 @@ public class VisualMod implements ClientModInitializer {
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.menu", InputConstants.KEY_RSHIFT, category));
         pearlKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.visualmod.pearl", -1, category));
+                        new KeyMapping("key.visualmod.pearl", InputConstants.UNKNOWN.getValue(), category));
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
         HudElementRegistry.attachElementBefore(
