@@ -14,7 +14,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
@@ -55,8 +54,7 @@ import java.util.function.BooleanSupplier;
 
 /**
  * Визуальный мод. Меню: Правый Shift. Бинды: Правый Ctrl.
- * Левый клик по карточке включает функцию, правый открывает её настройки,
- * средняя кнопка мыши (колёсико) назначает клавишу на функцию.
+ * Левый клик по карточке включает функцию, правый открывает её настройки.
  */
 public class VisualMod implements ClientModInitializer {
     // Цвета (ARGB)
@@ -72,8 +70,7 @@ public class VisualMod implements ClientModInitializer {
     private static final int YELLOW = 0xFFFACC15;
     private static final int RED = 0xFFF87171;
 
-    // Псевдо-коды кнопок мыши в биндах: 1000 = M3 (колёсико), 1001 = M4, 1002 = M5 ... 1005 = M8
-    private static final int MOUSE_M3 = 1000;
+    private static final int MOUSE_M3 = 1000; // псевдо-код колёсика мыши в биндах
 
     private static final String[] PALETTE_NAMES = {"Violet", "Sunset", "Ocean", "Forest", "Crimson", "Mono"};
     private static final int[][] PALETTES = {
@@ -179,14 +176,8 @@ public class VisualMod implements ClientModInitializer {
         reg("pearl", Setting.slider("pearl.delay", "Swap Back Delay", 1, 6, 2, " ticks"));
         reg("pearl", Setting.toggle("pearl.msg", "Chat Messages", true));
 
-        reg("swap", Setting.choice("swap.item", "Second Item",
-            new String[] {"Sphere", "Golden Apple", "Shield", "Ender Pearl"}, 0));
         reg("swap", Setting.choice("swap.sphere", "Sphere Match",
             new String[] {"Name (Sfera/Sphere)", "Player Head", "Name or Head"}, 2));
-        reg("swap", Setting.choice("swap.search", "Search In",
-            new String[] {"Hotbar + Inventory", "Hotbar Only", "Inventory Only"}, 0));
-        reg("swap", Setting.slider("swap.delay", "Cooldown", 0, 10, 2, " ticks"));
-        reg("swap", Setting.toggle("swap.gui", "Work In Inventory", true));
         reg("swap", Setting.toggle("swap.msg", "Chat Messages", true));
     }
 
@@ -225,9 +216,6 @@ public class VisualMod implements ClientModInitializer {
     private static int clickEvents = 0;
     private static int lastMouseX = 0;
     private static int lastMouseY = 0;
-
-    private static int tickNo = 0;
-    private static int lastSwapTick = -100;
 
     // Click Pearl
     private static boolean middleWas = false;
@@ -272,7 +260,6 @@ public class VisualMod implements ClientModInitializer {
     private static KeyMapping menuKey;
     private static KeyMapping bindsKey;
     private static KeyMapping pearlKey;
-    private static KeyMapping swapKey;
 
     static {
         offsets.put("pills", new int[] {0, 0});
@@ -299,8 +286,6 @@ public class VisualMod implements ClientModInitializer {
         // Клавиша по умолчанию не назначена: назначается в Настройки - Управление (можно кнопку мыши)
         pearlKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.click_pearl", -1, category));
-        swapKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.visualmod.item_swap", -1, category));
 
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
@@ -444,66 +429,9 @@ public class VisualMod implements ClientModInitializer {
 
     // ------------------------------------------------------------------ клавиши для биндов
 
-    private static long windowHandle(Minecraft mc) {
-        if (windowHandleCache != 0L) return windowHandleCache;
-        try {
-            Object win = mc.getWindow();
-            for (String n : new String[] {"handle", "getWindow", "window", "address"}) {
-                try {
-                    Method hm = win.getClass().getMethod(n);
-                    if (hm.getParameterCount() == 0 && hm.getReturnType() == long.class) {
-                        windowHandleCache = (Long) hm.invoke(win);
-                        if (windowHandleCache != 0L) break;
-                    }
-                } catch (NoSuchMethodException ignored) {
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return windowHandleCache;
-    }
-
-    private static Method glfwMouseMethod = null;
-    private static boolean glfwMouseResolved = false;
-
-    /** Нажата ли кнопка мыши (через рефлексию, чтобы не зависеть от GLFW при компиляции). */
-    private static boolean glfwMouseDown(long handle, int button) {
-        try {
-            if (!glfwMouseResolved) {
-                glfwMouseResolved = true;
-                Class<?> c = Class.forName("org.lwjgl.glfw.GLFW");
-                glfwMouseMethod = c.getMethod("glfwGetMouseButton", long.class, int.class);
-            }
-            if (glfwMouseMethod == null) return false;
-            return ((Integer) glfwMouseMethod.invoke(null, handle, button)) == 1;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    /** Взмах рукой (сигнатура swing отличается в разных версиях, поэтому через рефлексию). */
-    private static void swingHand(LocalPlayer player) {
-        try {
-            for (Method m : player.getClass().getMethods()) {
-                if (m.getName().equals("swing") && m.getParameterCount() == 1
-                    && m.getParameterTypes()[0] == InteractionHand.class) {
-                    m.invoke(player, InteractionHand.MAIN_HAND);
-                    return;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** Нажата ли клавиша с кодом GLFW (или кнопка мыши M3..M8, если key >= MOUSE_M3). */
+    /** Нажата ли клавиша с кодом GLFW (или колёсико мыши, если key == MOUSE_M3). */
     private static boolean rawKeyDown(Minecraft mc, int key) {
-        if (key >= MOUSE_M3 && key <= MOUSE_M3 + 5) { // 1000 = M3, 1001 = M4, 1002 = M5 ...
-            long h = windowHandle(mc);
-            if (h != 0L) {
-                return glfwMouseDown(h, key - 998);
-            }
-            return key == MOUSE_M3 && isMiddleDown(mc);
-        }
+        if (key == MOUSE_M3) return isMiddleDown(mc);
         try {
             if (!isKeyDownResolved) {
                 isKeyDownResolved = true;
@@ -520,9 +448,20 @@ public class VisualMod implements ClientModInitializer {
             if (isKeyDownMethod == null) return false;
             Object win = mc.getWindow();
             if (isKeyDownNeedsHandle) {
-                long h = windowHandle(mc);
-                if (h == 0L) return false;
-                return (Boolean) isKeyDownMethod.invoke(null, h, key);
+                if (windowHandleCache == 0L) {
+                    for (String n : new String[] {"handle", "getWindow", "window", "address"}) {
+                        try {
+                            Method hm = win.getClass().getMethod(n);
+                            if (hm.getParameterCount() == 0 && hm.getReturnType() == long.class) {
+                                windowHandleCache = (Long) hm.invoke(win);
+                                if (windowHandleCache != 0L) break;
+                            }
+                        } catch (NoSuchMethodException ignored) {
+                        }
+                    }
+                }
+                if (windowHandleCache == 0L) return false;
+                return (Boolean) isKeyDownMethod.invoke(null, windowHandleCache, key);
             }
             return (Boolean) isKeyDownMethod.invoke(null, win, key);
         } catch (Throwable t) {
@@ -532,7 +471,7 @@ public class VisualMod implements ClientModInitializer {
 
     private static String keyName(int k) {
         if (k == 0) return "NONE";
-        if (k >= MOUSE_M3 && k <= MOUSE_M3 + 5) return "M" + (k - 997);
+        if (k == MOUSE_M3) return "M3";
         if (k >= 65 && k <= 90) return String.valueOf((char) k);
         if (k >= 48 && k <= 57) return String.valueOf((char) k);
         if (k >= 290 && k <= 301) return "F" + (k - 289);
@@ -571,17 +510,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    /** id функции из списка features() для карточки главного меню (null, если бинд не нужен). */
-    private static String bindIdFor(String title) {
-        if ("Click Pearl".equals(title)) return "pearlon";
-        if ("Swap Now".equals(title)) return "swap";
-        if ("Item Swap".equals(title)) return null; // это переключатель включения, а не действие
-        for (Feature f : features()) {
-            if (f.title.equals(title)) return f.id;
-        }
-        return null;
-    }
-
     private static void scanCapture(Minecraft mc) {
         if (capturingId == null) return;
         if (System.currentTimeMillis() - captureStart < 300) return;
@@ -595,13 +523,11 @@ public class VisualMod implements ClientModInitializer {
             capturingId = null;
             return;
         }
-        for (int m = MOUSE_M3; m <= MOUSE_M3 + 5; m++) {
-            if (rawKeyDown(mc, m)) {
-                binds.put(capturingId, m);
-                saveBinds();
-                capturingId = null;
-                return;
-            }
+        if (isMiddleDown(mc)) {
+            binds.put(capturingId, MOUSE_M3);
+            saveBinds();
+            capturingId = null;
+            return;
         }
         for (int k = 32; k <= 348; k++) {
             if (k == 256 || k == 261 || k == 259) continue;
@@ -615,9 +541,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void pollBinds(Minecraft mc) {
-        Object scr = getCurrentScreen(mc);
-        boolean noScreen = mc.player != null && scr == null;
-        boolean inInv = mc.player != null && scr instanceof InventoryScreen;
+        boolean canRun = mc.player != null && getCurrentScreen(mc) == null;
         for (Feature f : features()) {
             Integer key = binds.get(f.id);
             if (key == null || key == 0) {
@@ -626,8 +550,7 @@ public class VisualMod implements ClientModInitializer {
             }
             boolean down = rawKeyDown(mc, key);
             boolean was = bindDown.getOrDefault(f.id, false);
-            boolean can = noScreen || (inInv && f.id.equals("swap") && S("swap.gui") == 1);
-            if (can && down && !was) {
+            if (canRun && down && !was) {
                 try {
                     f.action.run();
                 } catch (Throwable ignored) {
@@ -681,7 +604,7 @@ public class VisualMod implements ClientModInitializer {
         return l;
     }
 
-    // ------------------------------------------------------------------ Item Swap (тотем <-> второй предмет)
+    // ------------------------------------------------------------------ Item Swap (тотем <-> сфера)
 
     private static boolean isTotem(ItemStack s) {
         return s != null && !s.isEmpty() && s.is(Items.TOTEM_OF_UNDYING);
@@ -702,30 +625,11 @@ public class VisualMod implements ClientModInitializer {
         return byName || head;
     }
 
-    /** Второй предмет, который меняется с тотемом (выбирается в настройках Item Swap). */
-    private static boolean isSecond(ItemStack s) {
-        if (s == null || s.isEmpty()) return false;
-        switch (S("swap.item")) {
-            case 1: return s.is(Items.GOLDEN_APPLE) || s.is(Items.ENCHANTED_GOLDEN_APPLE);
-            case 2: return s.is(Items.SHIELD);
-            case 3: return s.is(Items.ENDER_PEARL);
-            default: return isSphere(s);
-        }
-    }
-
-    private static String swapItemName() {
-        Setting s = SETTINGS.get("swap.item");
-        return s == null ? "item" : s.choices[s.value];
-    }
-
     private static int findSwapSlot(LocalPlayer p, boolean wantTotem) {
-        int search = S("swap.search"); // 0 = всё, 1 = только хотбар, 2 = только инвентарь
-        int from = search == 2 ? 9 : 0;
-        int to = search == 1 ? 9 : 36;
-        for (int i = from; i < to; i++) {
+        for (int i = 0; i < 36; i++) {
             ItemStack st = p.getInventory().getItem(i);
             if (st.isEmpty()) continue;
-            if (wantTotem ? isTotem(st) : isSecond(st)) return i;
+            if (wantTotem ? isTotem(st) : isSphere(st)) return i;
         }
         return -1;
     }
@@ -757,32 +661,27 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void doItemSwap(Minecraft mc) {
-        if (!itemSwap) {
-            swapMsg("Item Swap is disabled (enable the card in Unilites)");
-            return;
-        }
+        if (!itemSwap) return;
         LocalPlayer p = mc.player;
         if (p == null || mc.gameMode == null) return;
-        if (tickNo - lastSwapTick < S("swap.delay")) return;
 
         ItemStack off = p.getOffhandItem();
-        // В левой руке тотем: несём второй предмет. Иначе несём тотем.
+        // В левой руке тотем: несём сферу. Иначе несём тотем.
         boolean wantTotem = !isTotem(off);
         int slot = findSwapSlot(p, wantTotem);
-        if (slot < 0 && wantTotem && !isSecond(off)) {
-            // Тотема нет, а в руке ни тотем, ни второй предмет: пробуем принести второй предмет
+        if (slot < 0 && wantTotem && !isSphere(off)) {
+            // Тотема нет, а в руке ни тотем, ни сфера: пробуем принести сферу
             wantTotem = false;
             slot = findSwapSlot(p, false);
         }
         if (slot < 0) {
-            swapMsg("Item Swap: " + (wantTotem ? "no totem" : "no " + swapItemName().toLowerCase(Locale.ROOT)) + " found");
+            swapMsg("Item Swap: " + (wantTotem ? "no totem" : "no sphere") + " in inventory");
             return;
         }
 
         int menuSlot = slot < 9 ? 36 + slot : slot;
         if (containerSwap(mc, p, menuSlot, 40)) {
-            lastSwapTick = tickNo;
-            swapMsg("Item Swap -> " + (wantTotem ? "Totem" : swapItemName()));
+            swapMsg("Item Swap -> " + (wantTotem ? "Totem" : "Sphere"));
         } else {
             notifyPlayer("Item Swap: inventory click method not found");
         }
@@ -794,7 +693,7 @@ public class VisualMod implements ClientModInitializer {
 
     private static void toggleItemSwap() {
         itemSwap = !itemSwap;
-        notifyPlayer("Item Swap -> " + onOff(itemSwap) + " (MMB on the card to bind a key)");
+        notifyPlayer("Item Swap -> " + onOff(itemSwap) + " (set key in Binds menu: Right Ctrl)");
     }
 
     // ------------------------------------------------------------------ Click Pearl
@@ -862,7 +761,7 @@ public class VisualMod implements ClientModInitializer {
             setSelectedSlot(player, slot);
         }
         mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-        swingHand(player);
+        player.swing(InteractionHand.MAIN_HAND);
 
         if (current != slot && current >= 0 && S("pearl.back") == 1) {
             pearlRestoreSlot = current;
@@ -1272,8 +1171,6 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void tick(Minecraft mc) {
-        tickNo++;
-
         while (menuKey.consumeClick()) {
             openMenuNextTick = true;
         }
@@ -1303,11 +1200,6 @@ public class VisualMod implements ClientModInitializer {
 
         // Бинды из меню Binds
         pollBinds(mc);
-
-        // Клавиша Item Swap из «Управления»
-        while (swapKey.consumeClick()) {
-            doItemSwap(mc);
-        }
 
         // Click Pearl: бинд, назначенная клавиша из «Управления» или колёсико мыши
         boolean fromBind = pearlRequest;
@@ -1851,7 +1743,6 @@ public class VisualMod implements ClientModInitializer {
         private SettingRow dragRow = null;
         private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
         private boolean rightWasDown = isRightDown(Minecraft.getInstance());
-        private boolean midWasDown = isMiddleDown(Minecraft.getInstance());
 
         private VisualMenuScreen() {
             super(Component.literal("Visuals"));
@@ -1860,12 +1751,6 @@ public class VisualMod implements ClientModInitializer {
         @Override
         public boolean isPauseScreen() {
             return false;
-        }
-
-        @Override
-        public void onClose() {
-            capturingId = null;
-            super.onClose();
         }
 
         private void rebuildEntries() {
@@ -1890,9 +1775,7 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud, "target"));
             } else {
                 entries.add(new ToggleEntry("Click Pearl", clickPearl, VisualMod::toggleClickPearl, "pearl"));
-                entries.add(new ToggleEntry("Click Pearl: Throw", false, VisualMod::requestPearl, null));
                 entries.add(new ToggleEntry("Item Swap", itemSwap, VisualMod::toggleItemSwap, "swap"));
-                entries.add(new ToggleEntry("Swap Now", false, VisualMod::requestSwap, null));
                 entries.add(new ToggleEntry("Binds Menu (Right Ctrl)", false, VisualMod::openBinds, null));
                 entries.add(new ToggleEntry("Reset HUD Offsets", false, VisualMod::resetHudOffsets, null));
                 entries.add(new ToggleEntry("Reset All Settings", false, VisualMod::resetAllSettings, null));
@@ -1945,7 +1828,6 @@ public class VisualMod implements ClientModInitializer {
                 tx += w + 18;
             }
 
-            scanCapture(minecraft);
             int gridTop = py + 38;
             int padX = 16;
             int gapX = 12;
@@ -1972,17 +1854,6 @@ public class VisualMod implements ClientModInitializer {
                 int labelColor = entry.enabled || hovered ? WHITE : GRAY;
                 g.text(font, entry.title, cx + 12, cy + 9, labelColor, false);
 
-                // Назначенная клавиша на карточке
-                String bid = bindIdFor(entry.title);
-                if (bid != null) {
-                    boolean cap = bid.equals(capturingId);
-                    Integer bk = binds.get(bid);
-                    String bl = cap ? "..." : (bk == null || bk == 0 ? "" : "[" + keyName(bk) + "]");
-                    if (!bl.isEmpty()) {
-                        g.text(font, bl, cx + cardW - 54 - font.width(bl), cy + 9, cap ? accA() : GRAY, false);
-                    }
-                }
-
                 if (entry.featureId != null) {
                     int dotsX = cx + cardW - 46;
                     int dotsY = cy + cardH / 2;
@@ -2002,9 +1873,7 @@ public class VisualMod implements ClientModInitializer {
                     entry.enabled ? accA() : TOGGLE_OFF_KNOB);
             }
 
-            g.text(font, capturingId != null
-                    ? "Press a key / mouse button to bind...   Backspace/Delete: clear   ESC: cancel"
-                    : "LMB toggle   |   RMB settings   |   MMB bind key   |   Right Ctrl: all binds",
+            g.text(font, "LMB toggle   |   RMB settings   |   ESC close   |   Binds: Right Ctrl   |   clicks: " + clickEvents,
                 px + 16, py + panelH - 14, GRAY, false);
 
             drawPopup(g, font, mouseX, mouseY);
@@ -2029,11 +1898,6 @@ public class VisualMod implements ClientModInitializer {
                 handleClickAt(mouseX, mouseY, 1);
             }
             rightWasDown = rdown;
-            boolean mdown = isMiddleDown(minecraft);
-            if (mdown && !midWasDown) {
-                handleClickAt(mouseX, mouseY, 2);
-            }
-            midWasDown = mdown;
         }
 
         private void drawPopup(GuiGraphicsExtractor g, Font font, int mouseX, int mouseY) {
@@ -2111,7 +1975,7 @@ public class VisualMod implements ClientModInitializer {
             }
 
             if (hint) {
-                g.text(font, "Bind: MMB on the card (or Right Ctrl menu)", px + 12, ry + 6, GRAY, false);
+                g.text(font, "Set the key in Binds menu (Right Ctrl)", px + 12, ry + 6, GRAY, false);
             }
         }
 
@@ -2126,7 +1990,6 @@ public class VisualMod implements ClientModInitializer {
         }
 
         private void handleSettingClick(SettingRow row, int mx, int button) {
-            if (button > 1) return;
             Setting s = row.s;
             if (s.type == Setting.SLIDER) {
                 if (button == 1) {
@@ -2157,7 +2020,7 @@ public class VisualMod implements ClientModInitializer {
             return super.mouseClicked(event, doubleClick);
         }
 
-        /** button: 0 = левая, 1 = правая, 2 = средняя. Возвращает true, если клик что-то задел. */
+        /** button: 0 = левая, 1 = правая. Возвращает true, если клик что-то задел. */
         private boolean handleClickAt(int mx, int my, int button) {
             if (popupRect != null && mx >= popupRect[0] && mx <= popupRect[0] + popupRect[2]
                 && my >= popupRect[1] && my <= popupRect[1] + popupRect[3]) {
@@ -2185,15 +2048,6 @@ public class VisualMod implements ClientModInitializer {
                 if (mx >= entry.x && mx <= entry.x + entry.w
                     && my >= entry.y && my <= entry.y + entry.h) {
                     if (debounce()) return true;
-                    if (button == 2) {
-                        // Средняя кнопка: назначить клавишу на функцию
-                        String bid = bindIdFor(entry.title);
-                        if (bid != null) {
-                            capturingId = bid.equals(capturingId) ? null : bid;
-                            captureStart = System.currentTimeMillis();
-                        }
-                        return true;
-                    }
                     if (button == 1) {
                         if (entry.featureId != null) {
                             openFeature = entry.featureId.equals(openFeature) ? null : entry.featureId;
@@ -2274,7 +2128,7 @@ public class VisualMod implements ClientModInitializer {
             }
             g.text(font, "Binds", px + 36, headerY + 1, WHITE, false);
             g.fill(px + 36, headerY + 12, px + 36 + font.width("Binds"), headerY + 13, accA());
-            g.text(font, "LMB on the key box: set   |   RMB: clear   |   Backspace/Delete while waiting: clear   |   M3-M8 supported",
+            g.text(font, "LMB on the key box: set   |   RMB: clear   |   Backspace/Delete while waiting: clear   |   M3 supported",
                 px + 36 + font.width("Binds") + 14, headerY + 1, GRAY, false);
 
             nameRects.clear();
@@ -2328,7 +2182,7 @@ public class VisualMod implements ClientModInitializer {
             }
 
             String foot = capturingId != null
-                ? "Press a key (or mouse button)...   ESC cancel"
+                ? "Press a key (or middle mouse)...   ESC cancel"
                 : "ESC - close   |   clicks: " + clickEvents;
             g.text(font, foot, px + 16, py + panelH - 14, capturingId != null ? WHITE : GRAY, false);
 
