@@ -18,6 +18,7 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
@@ -27,7 +28,6 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -37,20 +37,24 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.BooleanSupplier;
 
 /**
- * Визуальный мод. Меню: Правый Shift. Левый клик по карточке включает функцию, правый открывает её настройки.
+ * Визуальный мод. Меню: Правый Shift. Бинды: Правый Ctrl.
+ * Левый клик по карточке включает функцию, правый открывает её настройки.
  */
 public class VisualMod implements ClientModInitializer {
     // Цвета (ARGB)
@@ -65,6 +69,8 @@ public class VisualMod implements ClientModInitializer {
     private static final int GREEN = 0xFF4ADE80;
     private static final int YELLOW = 0xFFFACC15;
     private static final int RED = 0xFFF87171;
+
+    private static final int MOUSE_M3 = 1000; // псевдо-код колёсика мыши в биндах
 
     private static final String[] PALETTE_NAMES = {"Violet", "Sunset", "Ocean", "Forest", "Crimson", "Mono"};
     private static final int[][] PALETTES = {
@@ -164,8 +170,15 @@ public class VisualMod implements ClientModInitializer {
 
         reg("compass", Setting.slider("compass.width", "Width", 120, 260, 170, " px"));
         reg("target", Setting.slider("target.hold", "Hold Time", 1, 8, 2, " s"));
-        reg("pearl", Setting.toggle("pearl.back", "Switch Back", true));
-                SETTINGS.put("pearl.key", Setting.slider("pearl.key", "Bind", 0, 1100, 0, ""));
+
+        reg("pearl", Setting.toggle("pearl.mouse", "Middle Mouse (M3)", true));
+        reg("pearl", Setting.toggle("pearl.back", "Swap Back", true));
+        reg("pearl", Setting.slider("pearl.delay", "Swap Back Delay", 1, 6, 2, " ticks"));
+        reg("pearl", Setting.toggle("pearl.msg", "Chat Messages", true));
+
+        reg("swap", Setting.choice("swap.sphere", "Sphere Match",
+            new String[] {"Name (Sfera/Sphere)", "Player Head", "Name or Head"}, 2));
+        reg("swap", Setting.toggle("swap.msg", "Chat Messages", true));
     }
 
     private static int S(String id) {
@@ -183,13 +196,14 @@ public class VisualMod implements ClientModInitializer {
     private static boolean renderTweaks = false;
     private static boolean keystrokes = true;
     private static boolean worldTweaks = false;
+    private static boolean clickPearl = false;
+    private static boolean itemSwap = true;
     private static boolean showPills = true;
     private static boolean showCompass = true;
     private static boolean showModules = true;
     private static boolean showArmor = true;
     private static boolean showTargetHud = true;
-    private static boolean clickPearl = false;
-    private static boolean pearlWasDown = false;
+
     private static int savedFov = 70;
     private static boolean fovSaved = false;
     private static Double savedGamma = null;
@@ -197,10 +211,29 @@ public class VisualMod implements ClientModInitializer {
     private static double hudAlpha = 1.0;
     private static double extraAlpha = 1.0;
     private static boolean openMenuNextTick = false;
+    private static boolean openBindsNextTick = false;
     private static long lastClickTimeMs = 0L;
     private static int clickEvents = 0;
     private static int lastMouseX = 0;
     private static int lastMouseY = 0;
+
+    // Click Pearl
+    private static boolean middleWas = false;
+    private static int pearlPhase = 0; // 0 = ждём нажатие, 1 = ждём возврата на прежний слот
+    private static int pearlRestoreSlot = -1;
+    private static int pearlWait = 0;
+    private static long lastPearlMsg = 0L;
+    private static boolean pearlRequest = false;
+
+    // Бинды
+    private static final Map<String, Integer> binds = new LinkedHashMap<>();
+    private static final Map<String, Boolean> bindDown = new HashMap<>();
+    private static String capturingId = null;
+    private static long captureStart = 0L;
+    private static Method isKeyDownMethod = null;
+    private static boolean isKeyDownResolved = false;
+    private static boolean isKeyDownNeedsHandle = false;
+    private static long windowHandleCache = 0L;
 
     // Информация о существе под прицелом
     private static LivingEntity targetEntity = null;
@@ -225,6 +258,8 @@ public class VisualMod implements ClientModInitializer {
     private static final Map<String, int[]> offsets = new LinkedHashMap<>();
 
     private static KeyMapping menuKey;
+    private static KeyMapping bindsKey;
+    private static KeyMapping pearlKey;
 
     static {
         offsets.put("pills", new int[] {0, 0});
@@ -238,14 +273,20 @@ public class VisualMod implements ClientModInitializer {
     public void onInitializeClient() {
         loadOffsets();
         loadSettings();
+        loadBinds();
 
         KeyMapping.Category category =
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("visualmod", "main"));
 
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.menu", InputConstants.KEY_RSHIFT, category));
-        
-    
+        // 345 = Right Ctrl
+        bindsKey = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.binds", 345, category));
+        // Клавиша по умолчанию не назначена: назначается в Настройки - Управление (можно кнопку мыши)
+        pearlKey = KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.visualmod.click_pearl", -1, category));
+
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
         HudElementRegistry.attachElementBefore(
@@ -357,8 +398,8 @@ public class VisualMod implements ClientModInitializer {
         return false;
     }
 
-    /** Зажата ли левая кнопка мыши (через обработчик мыши игры). */
-    private static boolean isLeftDown(Minecraft mc) {
+    /** Состояние кнопки мыши через обработчик мыши игры. */
+    private static boolean mouseFlag(Minecraft mc, String methodName) {
         try {
             Object mh;
             try {
@@ -367,10 +408,379 @@ public class VisualMod implements ClientModInitializer {
                 mh = Minecraft.class.getMethod("mouseHandler").invoke(mc);
             }
             if (mh == null) return false;
-            Method m = mh.getClass().getMethod("isLeftPressed");
+            Method m = mh.getClass().getMethod(methodName);
             return (Boolean) m.invoke(mh);
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    private static boolean isLeftDown(Minecraft mc) {
+        return mouseFlag(mc, "isLeftPressed");
+    }
+
+    private static boolean isRightDown(Minecraft mc) {
+        return mouseFlag(mc, "isRightPressed");
+    }
+
+    private static boolean isMiddleDown(Minecraft mc) {
+        return mouseFlag(mc, "isMiddlePressed");
+    }
+
+    // ------------------------------------------------------------------ клавиши для биндов
+
+    /** Нажата ли клавиша с кодом GLFW (или колёсико мыши, если key == MOUSE_M3). */
+    private static boolean rawKeyDown(Minecraft mc, int key) {
+        if (key == MOUSE_M3) return isMiddleDown(mc);
+        try {
+            if (!isKeyDownResolved) {
+                isKeyDownResolved = true;
+                for (Method m : InputConstants.class.getMethods()) {
+                    if (m.getName().equals("isKeyDown") && m.getParameterCount() == 2
+                        && Modifier.isStatic(m.getModifiers())
+                        && m.getParameterTypes()[1] == int.class) {
+                        isKeyDownMethod = m;
+                        isKeyDownNeedsHandle = m.getParameterTypes()[0] == long.class;
+                        break;
+                    }
+                }
+            }
+            if (isKeyDownMethod == null) return false;
+            Object win = mc.getWindow();
+            if (isKeyDownNeedsHandle) {
+                if (windowHandleCache == 0L) {
+                    for (String n : new String[] {"handle", "getWindow", "window", "address"}) {
+                        try {
+                            Method hm = win.getClass().getMethod(n);
+                            if (hm.getParameterCount() == 0 && hm.getReturnType() == long.class) {
+                                windowHandleCache = (Long) hm.invoke(win);
+                                if (windowHandleCache != 0L) break;
+                            }
+                        } catch (NoSuchMethodException ignored) {
+                        }
+                    }
+                }
+                if (windowHandleCache == 0L) return false;
+                return (Boolean) isKeyDownMethod.invoke(null, windowHandleCache, key);
+            }
+            return (Boolean) isKeyDownMethod.invoke(null, win, key);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String keyName(int k) {
+        if (k == 0) return "NONE";
+        if (k == MOUSE_M3) return "M3";
+        if (k >= 65 && k <= 90) return String.valueOf((char) k);
+        if (k >= 48 && k <= 57) return String.valueOf((char) k);
+        if (k >= 290 && k <= 301) return "F" + (k - 289);
+        if (k >= 320 && k <= 329) return "NUM" + (k - 320);
+        switch (k) {
+            case 32: return "SPACE";
+            case 258: return "TAB";
+            case 257: return "ENTER";
+            case 340: return "LSHIFT";
+            case 344: return "RSHIFT";
+            case 341: return "LCTRL";
+            case 345: return "RCTRL";
+            case 342: return "LALT";
+            case 346: return "RALT";
+            case 262: return "RIGHT";
+            case 263: return "LEFT";
+            case 264: return "DOWN";
+            case 265: return "UP";
+            case 96: return "GRAVE";
+            case 45: return "-";
+            case 61: return "=";
+            case 91: return "[";
+            case 93: return "]";
+            case 59: return ";";
+            case 39: return "'";
+            case 44: return ",";
+            case 46: return ".";
+            case 47: return "/";
+            case 92: return "\\";
+            case 260: return "INSERT";
+            case 268: return "HOME";
+            case 269: return "END";
+            case 266: return "PGUP";
+            case 267: return "PGDN";
+            default: return "KEY" + k;
+        }
+    }
+
+    private static void scanCapture(Minecraft mc) {
+        if (capturingId == null) return;
+        if (System.currentTimeMillis() - captureStart < 300) return;
+        if (rawKeyDown(mc, 256)) { // ESC: отмена
+            capturingId = null;
+            return;
+        }
+        if (rawKeyDown(mc, 261) || rawKeyDown(mc, 259)) { // Delete / Backspace: стереть
+            binds.remove(capturingId);
+            saveBinds();
+            capturingId = null;
+            return;
+        }
+        if (isMiddleDown(mc)) {
+            binds.put(capturingId, MOUSE_M3);
+            saveBinds();
+            capturingId = null;
+            return;
+        }
+        for (int k = 32; k <= 348; k++) {
+            if (k == 256 || k == 261 || k == 259) continue;
+            if (rawKeyDown(mc, k)) {
+                binds.put(capturingId, k);
+                saveBinds();
+                capturingId = null;
+                return;
+            }
+        }
+    }
+
+    private static void pollBinds(Minecraft mc) {
+        boolean canRun = mc.player != null && getCurrentScreen(mc) == null;
+        for (Feature f : features()) {
+            Integer key = binds.get(f.id);
+            if (key == null || key == 0) {
+                bindDown.put(f.id, false);
+                continue;
+            }
+            boolean down = rawKeyDown(mc, key);
+            boolean was = bindDown.getOrDefault(f.id, false);
+            if (canRun && down && !was) {
+                try {
+                    f.action.run();
+                } catch (Throwable ignored) {
+                }
+            }
+            bindDown.put(f.id, down);
+        }
+    }
+
+    // ------------------------------------------------------------------ список функций (для биндов)
+
+    private static final class Feature {
+        final String id;
+        final String title;
+        final BooleanSupplier state; // null для действий
+        final Runnable action;
+
+        Feature(String id, String title, BooleanSupplier state, Runnable action) {
+            this.id = id;
+            this.title = title;
+            this.state = state;
+            this.action = action;
+        }
+    }
+
+    private static List<Feature> FEATURES = null;
+
+    private static List<Feature> features() {
+        if (FEATURES != null) return FEATURES;
+        List<Feature> l = new ArrayList<>();
+        l.add(new Feature("fullbright", "Full Bright", () -> fullbright, VisualMod::toggleFullbright));
+        l.add(new Feature("hand", "Custom Hand",
+            () -> Minecraft.getInstance().options.mainHand().get() == HumanoidArm.LEFT,
+            VisualMod::toggleCustomHand));
+        l.add(new Feature("hitbox", "Hitbox Customizer", () -> hitboxCustomizer, VisualMod::toggleHitbox));
+        l.add(new Feature("zoom", "Zoom", () -> zoomEnabled, VisualMod::toggleZoom));
+        l.add(new Feature("perf", "Performance Boost", () -> performanceBoost, VisualMod::togglePerformance));
+        l.add(new Feature("tweaks", "Render Tweaks", () -> renderTweaks, VisualMod::toggleRenderTweaks));
+        l.add(new Feature("keys", "Keystrokes", () -> keystrokes, VisualMod::toggleKeystrokes));
+        l.add(new Feature("world", "World Tweaks", () -> worldTweaks, VisualMod::toggleWorldTweaks));
+        l.add(new Feature("pearlon", "Click Pearl: Enable", () -> clickPearl, VisualMod::toggleClickPearl));
+        l.add(new Feature("pearl", "Click Pearl: Throw", null, VisualMod::requestPearl));
+        l.add(new Feature("swap", "Item Swap", null, VisualMod::requestSwap));
+        l.add(new Feature("hud", "HUD Master", () -> hud, VisualMod::toggleHudMaster));
+        l.add(new Feature("pills", "Pills (FPS / Coords)", () -> showPills, VisualMod::togglePills));
+        l.add(new Feature("compass", "Compass", () -> showCompass, VisualMod::toggleCompass));
+        l.add(new Feature("modules", "Modules List", () -> showModules, VisualMod::toggleModules));
+        l.add(new Feature("armor", "Armor Durability", () -> showArmor, VisualMod::toggleArmor));
+        l.add(new Feature("target", "Target HUD", () -> showTargetHud, VisualMod::toggleTargetHud));
+        FEATURES = l;
+        return l;
+    }
+
+    // ------------------------------------------------------------------ Item Swap (тотем <-> сфера)
+
+    private static boolean isTotem(ItemStack s) {
+        return s != null && !s.isEmpty() && s.is(Items.TOTEM_OF_UNDYING);
+    }
+
+    private static boolean isSphere(ItemStack s) {
+        if (s == null || s.isEmpty()) return false;
+        int mode = S("swap.sphere"); // 0 = по названию, 1 = голова игрока, 2 = любое из двух
+        boolean byName = false;
+        try {
+            String n = s.getHoverName().getString().toLowerCase(Locale.ROOT);
+            byName = n.contains("\u0441\u0444\u0435\u0440") || n.contains("sphere");
+        } catch (Throwable ignored) {
+        }
+        boolean head = s.is(Items.PLAYER_HEAD);
+        if (mode == 0) return byName;
+        if (mode == 1) return head;
+        return byName || head;
+    }
+
+    private static int findSwapSlot(LocalPlayer p, boolean wantTotem) {
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = p.getInventory().getItem(i);
+            if (st.isEmpty()) continue;
+            if (wantTotem ? isTotem(st) : isSphere(st)) return i;
+        }
+        return -1;
+    }
+
+    /** Клик «поменять с левой рукой» (кнопка 40) по слоту окна инвентаря игрока. */
+    private static boolean containerSwap(Minecraft mc, LocalPlayer p, int menuSlot, int button) {
+        try {
+            int containerId = p.inventoryMenu.containerId;
+            for (Method m : mc.gameMode.getClass().getMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length == 5 && pt[0] == int.class && pt[1] == int.class && pt[2] == int.class
+                    && pt[3].isEnum() && pt[4].isAssignableFrom(p.getClass())) {
+                    Object swap = null;
+                    for (Object c : pt[3].getEnumConstants()) {
+                        if (((Enum<?>) c).name().equals("SWAP")) swap = c;
+                    }
+                    if (swap == null) continue;
+                    m.invoke(mc.gameMode, containerId, menuSlot, button, swap, p);
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static void swapMsg(String text) {
+        if (S("swap.msg") == 1) notifyPlayer(text);
+    }
+
+    private static void doItemSwap(Minecraft mc) {
+        if (!itemSwap) return;
+        LocalPlayer p = mc.player;
+        if (p == null || mc.gameMode == null) return;
+
+        ItemStack off = p.getOffhandItem();
+        // В левой руке тотем: несём сферу. Иначе несём тотем.
+        boolean wantTotem = !isTotem(off);
+        int slot = findSwapSlot(p, wantTotem);
+        if (slot < 0 && wantTotem && !isSphere(off)) {
+            // Тотема нет, а в руке ни тотем, ни сфера: пробуем принести сферу
+            wantTotem = false;
+            slot = findSwapSlot(p, false);
+        }
+        if (slot < 0) {
+            swapMsg("Item Swap: " + (wantTotem ? "no totem" : "no sphere") + " in inventory");
+            return;
+        }
+
+        int menuSlot = slot < 9 ? 36 + slot : slot;
+        if (containerSwap(mc, p, menuSlot, 40)) {
+            swapMsg("Item Swap -> " + (wantTotem ? "Totem" : "Sphere"));
+        } else {
+            notifyPlayer("Item Swap: inventory click method not found");
+        }
+    }
+
+    private static void requestSwap() {
+        doItemSwap(Minecraft.getInstance());
+    }
+
+    private static void toggleItemSwap() {
+        itemSwap = !itemSwap;
+        notifyPlayer("Item Swap -> " + onOff(itemSwap) + " (set key in Binds menu: Right Ctrl)");
+    }
+
+    // ------------------------------------------------------------------ Click Pearl
+
+    private static int getSelectedSlot(LocalPlayer p) {
+        Object inv = p.getInventory();
+        try {
+            return (Integer) inv.getClass().getMethod("getSelectedSlot").invoke(inv);
+        } catch (Throwable ignored) {
+        }
+        try {
+            return inv.getClass().getField("selected").getInt(inv);
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+    private static void setSelectedSlot(LocalPlayer p, int slot) {
+        Object inv = p.getInventory();
+        try {
+            inv.getClass().getMethod("setSelectedSlot", int.class).invoke(inv, slot);
+            return;
+        } catch (Throwable ignored) {
+        }
+        try {
+            inv.getClass().getField("selected").setInt(inv, slot);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void handlePearl(Minecraft mc, LocalPlayer player, boolean pressed) {
+        // Возврат на прежний предмет через несколько тиков
+        if (pearlPhase == 1) {
+            pearlWait--;
+            if (pearlWait <= 0) {
+                if (S("pearl.back") == 1 && pearlRestoreSlot >= 0) {
+                    setSelectedSlot(player, pearlRestoreSlot);
+                }
+                pearlPhase = 0;
+            }
+            return;
+        }
+        if (!pressed) return;
+
+        int slot = -1;
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = player.getInventory().getItem(i);
+            if (!st.isEmpty() && st.is(Items.ENDER_PEARL)) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) {
+            long now = System.currentTimeMillis();
+            if (S("pearl.msg") == 1 && now - lastPearlMsg > 1500) {
+                lastPearlMsg = now;
+                notifyPlayer("Click Pearl: no ender pearl in hotbar");
+            }
+            return;
+        }
+        if (mc.gameMode == null) return;
+
+        int current = getSelectedSlot(player);
+        if (current != slot) {
+            setSelectedSlot(player, slot);
+        }
+        mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+        player.swing(InteractionHand.MAIN_HAND);
+
+        if (current != slot && current >= 0 && S("pearl.back") == 1) {
+            pearlRestoreSlot = current;
+            pearlWait = S("pearl.delay");
+            pearlPhase = 1;
+        }
+    }
+
+    private static void requestPearl() {
+        pearlRequest = true;
+    }
+
+    private static void toggleClickPearl() {
+        clickPearl = !clickPearl;
+        pearlPhase = 0;
+        if (clickPearl) {
+            notifyPlayer("Click Pearl -> ON (Middle Mouse or a key bound in Binds menu)");
+        } else {
+            notifyPlayer("Click Pearl -> OFF");
         }
     }
 
@@ -746,213 +1156,26 @@ public class VisualMod implements ClientModInitializer {
         notifyPlayer("All visuals disabled");
     }
 
+    private static void openBinds() {
+        Minecraft mc = Minecraft.getInstance();
+        if (!openScreen(mc, new BindsScreen())) {
+            notifyPlayer("Binds: setScreen not found");
+        }
+    }
+
     private static void onSettingChanged(String feature) {
         saveSettings();
         if ("perf".equals(feature) && performanceBoost) {
             applyPerformance(Minecraft.getInstance(), true);
         }
     }
-    // ------------------------------------------------------------------ Click Pearl
 
-    private static int getSelectedSlot(Object inv) {
-        try {
-            return (Integer) inv.getClass().getMethod("getSelectedSlot").invoke(inv);
-        } catch (Throwable ignored) {
-        }
-        try {
-            return inv.getClass().getField("selected").getInt(inv);
-        } catch (Throwable ignored) {
-        }
-        return -1;
-    }
-
-    private static boolean setSelectedSlot(Object inv, int slot) {
-        try {
-            inv.getClass().getMethod("setSelectedSlot", int.class).invoke(inv, slot);
-            return true;
-        } catch (Throwable ignored) {
-        }
-        try {
-            inv.getClass().getField("selected").setInt(inv, slot);
-            return true;
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
-
-    private static boolean useHand(Minecraft mc, LocalPlayer player, InteractionHand hand) {
-        try {
-            Object gm = mc.gameMode;
-            for (Method m : gm.getClass().getMethods()) {
-                if (m.getName().equals("useItem") && m.getParameterCount() == 2
-                    && m.getParameterTypes()[1] == InteractionHand.class) {
-                    m.invoke(gm, player, hand);
-                                        try {
-                        player.getClass().getMethod("swing", InteractionHand.class).invoke(player, hand);
-                    } catch (Throwable ignored) {
-                    }
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
-    private static boolean isMiddleDown(Minecraft mc) {
-        try {
-            Object mh;
-            try {
-                mh = Minecraft.class.getField("mouseHandler").get(mc);
-            } catch (NoSuchFieldException e) {
-                mh = Minecraft.class.getMethod("mouseHandler").invoke(mc);
-            }
-            if (mh == null) return false;
-            return (Boolean) mh.getClass().getMethod("isMiddlePressed").invoke(mh);
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-    private static void throwPearl(Minecraft mc, LocalPlayer player) {
-        if (mc.gameMode == null) return;
-        Object inv = player.getInventory();
-        int original = getSelectedSlot(inv);
-        if (original < 0) {
-            notifyPlayer("Click Pearl: can't read the selected slot");
-            return;
-        }
-
-        int slot = -1;
-        if (original < 9 && player.getInventory().getItem(original).is(Items.ENDER_PEARL)) {
-            slot = original;
-        } else {
-            for (int i = 0; i < 9; i++) {
-                if (player.getInventory().getItem(i).is(Items.ENDER_PEARL)) {
-                    slot = i;
-                    break;
-                }
-            }
-        }
-
-        if (slot >= 0) {
-            if (slot != original && !setSelectedSlot(inv, slot)) {
-                notifyPlayer("Click Pearl: can't switch slot");
-                return;
-            }
-            useHand(mc, player, InteractionHand.MAIN_HAND);
-            if (slot != original && S("pearl.back") == 1) {
-                setSelectedSlot(inv, original);
-            }
-        } else if (player.getOffhandItem().is(Items.ENDER_PEARL)) {
-            useHand(mc, player, InteractionHand.OFF_HAND);
-        } else {
-            notifyPlayer("Click Pearl: no ender pearl in hotbar");
-        }
-    }
-    // ---- бинд для Click Pearl: клавиши и кнопки мыши ----
-
-    private static boolean pearlListening = false;
-    private static boolean pearlArm = false;
-    
-    private static Method glfwKey = null;
-    private static Method glfwMouse = null;
-    private static boolean glfwLooked = false;
-
-    private static long windowHandle(Minecraft mc) {
-        try {
-            Object w = mc.getWindow();
-            for (String n : new String[] {"handle", "getWindow"}) {
-                try {
-                    Object r = w.getClass().getMethod(n).invoke(w);
-                    if (r instanceof Long) return (Long) r;
-                } catch (NoSuchMethodException ignored) {
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return 0L;
-    }
-
-    private static void loadGlfw() {
-        if (glfwLooked) return;
-        glfwLooked = true;
-        try {
-            Class<?> c = Class.forName("org.lwjgl.glfw.GLFW");
-            glfwKey = c.getMethod("glfwGetKey", long.class, int.class);
-            glfwMouse = c.getMethod("glfwGetMouseButton", long.class, int.class);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** code: 1000 + кнопка мыши, иначе код клавиши GLFW. */
-    private static boolean inputDown(long win, int code) {
-        loadGlfw();
-        try {
-            if (code >= 1000) {
-                return glfwMouse != null && ((Integer) glfwMouse.invoke(null, win, code - 1000)) == 1;
-            }
-            return glfwKey != null && ((Integer) glfwKey.invoke(null, win, code)) == 1;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    private static int firstPressedInput(long win) {
-        for (int b = 0; b <= 7; b++) {
-            if (inputDown(win, 1000 + b)) return 1000 + b;
-        }
-        for (int k = 32; k <= 348; k++) {
-            if (inputDown(win, k)) return k;
-        }
-        return 0;
-    }
-
-    private static void setPearlBind(int code) {
-        Setting st = SETTINGS.get("pearl.key");
-        if (st != null) st.value = code;
-        saveSettings();
-    }
-
-    private static String bindName(int code) {
-        if (code == 0) return "None";
-        if (code >= 1000) {
-            int b = code - 1000;
-            if (b == 0) return "LMB";
-            if (b == 1) return "RMB";
-            if (b == 2) return "M3";
-            return "M" + (b + 1);
-        }
-        if (code >= 65 && code <= 90) return String.valueOf((char) code);
-        if (code >= 48 && code <= 57) return String.valueOf((char) code);
-        if (code >= 290 && code <= 301) return "F" + (code - 289);
-        switch (code) {
-            case 32: return "Space";
-            case 258: return "Tab";
-            case 257: return "Enter";
-            case 340: return "L-Shift";
-            case 344: return "R-Shift";
-            case 341: return "L-Ctrl";
-            case 345: return "R-Ctrl";
-            case 342: return "L-Alt";
-            case 346: return "R-Alt";
-            default: return "Key " + code;
-        }
-    }
-
-    private static void startPearlBind() {
-        if (windowHandle(Minecraft.getInstance()) == 0L) {
-            notifyPlayer("Bind: can't access the game window");
-            return;
-        }
-        pearlListening = !pearlListening;
-        pearlArm = false;
-    }
-    private static void toggleClickPearl() {
-        clickPearl = !clickPearl;
-        notifyPlayer("Click Pearl -> " + onOff(clickPearl));
-    }
     private static void tick(Minecraft mc) {
         while (menuKey.consumeClick()) {
             openMenuNextTick = true;
+        }
+        while (bindsKey.consumeClick()) {
+            openBindsNextTick = true;
         }
 
         if (openMenuNextTick) {
@@ -963,43 +1186,38 @@ public class VisualMod implements ClientModInitializer {
                 }
             }
         }
+        if (openBindsNextTick) {
+            openBindsNextTick = false;
+            if (mc.player != null && getCurrentScreen(mc) == null) {
+                openBinds();
+            }
+        }
 
         applyZoom(mc);
 
         LocalPlayer player = mc.player;
         if (player == null) return;
-        long win = windowHandle(mc);
-        if (win != 0L) {
-            if (pearlListening) {
-                int pressed = firstPressedInput(win);
-                if (pressed == 0) {
-                    pearlArm = true;
-                } else if (pearlArm) {
-                    pearlListening = false;
-                    pearlWasDown = true;
-                    if (pressed == 259 || pressed == 261) {
-                        setPearlBind(0);
-                    } else if (pressed != 256) {
-                        setPearlBind(pressed);
-                        clickPearl = true;
-                    }
-                }
-            } else {
-                int bind = S("pearl.key");
-                if (bind != 0) {
-                    boolean down = inputDown(win, bind);
-                    if (down && !pearlWasDown && clickPearl && getCurrentScreen(mc) == null) {
-                        throwPearl(mc, player);
-                    }
-                    pearlWasDown = down;
-                }
-            }
+
+        // Бинды из меню Binds
+        pollBinds(mc);
+
+        // Click Pearl: бинд, назначенная клавиша из «Управления» или колёсико мыши
+        boolean fromBind = pearlRequest;
+        pearlRequest = false;
+        boolean pearlPressed = false;
+        while (pearlKey.consumeClick()) {
+            pearlPressed = true;
         }
-        boolean pearlDown = isMiddleDown(mc);
-        if (pearlDown && !pearlWasDown && clickPearl && getCurrentScreen(mc) == null) {
-            throwPearl(mc, player);
+        boolean middle = isMiddleDown(mc);
+        if (middle && !middleWas && S("pearl.mouse") == 1 && getCurrentScreen(mc) == null) {
+            pearlPressed = true;
         }
-        pearlWasDown = pearlDown;
+        middleWas = middle;
+        boolean trigger = fromBind || (clickPearl && pearlPressed);
+        if (trigger || pearlPhase == 1) {
+            handlePearl(mc, player, trigger);
+        }
+
         if (renderTweaks) {
             if (S("tweaks.fire") == 1) clearFireVisual(player);
             if (S("tweaks.nausea") == 1) clearNausea(player);
@@ -1343,7 +1561,8 @@ public class VisualMod implements ClientModInitializer {
         if (performanceBoost) list.add("Boost");
         if (renderTweaks) list.add("Tweaks");
         if (worldTweaks) list.add("World");
-        if (clickPearl) list.add("Pearl");        list.add(mc.options.mainHand().get() == HumanoidArm.LEFT ? "Hand: Left" : "Hand: Right");
+        if (clickPearl) list.add("Pearl");
+        list.add(mc.options.mainHand().get() == HumanoidArm.LEFT ? "Hand: Left" : "Hand: Right");
         list.sort((s1, s2) -> Integer.compare(font.width(s2), font.width(s1)));
 
         int[] o = off("modules");
@@ -1487,7 +1706,7 @@ public class VisualMod implements ClientModInitializer {
         drawKey(g, font, x0, y, totalW, spaceH, "", keyAmt[4]);
     }
 
-    // ------------------------------------------------------------------ меню
+    // ------------------------------------------------------------------ главное меню
 
     private static final class SettingRow {
         final Setting s;
@@ -1523,85 +1742,8 @@ public class VisualMod implements ClientModInitializer {
         private int[] popupRect = null;
         private SettingRow dragRow = null;
         private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
-        // ---- конфиги (слоты) ----
-        private final List<int[]> slotHits = new ArrayList<>(); // {x, y, w, h, слот, действие}
-        private int confirmDelSlot = -1;
-        private long confirmDelAt = 0L;
-        private String cfgMsg = "";
-        private long cfgMsgAt = 0L;
+        private boolean rightWasDown = isRightDown(Minecraft.getInstance());
 
-        private void flash(String text) {
-            cfgMsg = text;
-            cfgMsgAt = System.currentTimeMillis();
-        }
-
-        private void cfgButton(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
-                               String label, boolean enabled, int mx, int my) {
-            boolean hov = enabled && mx >= x && mx <= x + w && my >= y && my <= y + h;
-            int bg = !enabled ? 0xFF201F29 : (hov ? accA() : 0xFF2D2B38);
-            roundRect(g, x, y, w, h, 4, bg);
-            int col = !enabled ? 0xFF4B4958 : (hov ? DARK : WHITE);
-            g.text(font, label, x + (w - font.width(label)) / 2, y + (h - 9) / 2, col, false);
-        }
-
-        private void drawConfigSlots(GuiGraphicsExtractor g, Font font, int x0, int y0, int totalW,
-                                     int mouseX, int mouseY) {
-            slotHits.clear();
-            if (confirmDelSlot >= 0 && System.currentTimeMillis() - confirmDelAt > 3000L) {
-                confirmDelSlot = -1;
-            }
-            int gapX = 12;
-            int gapY = 8;
-            int cardH = 44;
-            int cardW = (totalW - gapX) / 2;
-            for (int i = 0; i < CONFIG_SLOTS; i++) {
-                int slot = i + 1;
-                int cx = x0 + (i % 2) * (cardW + gapX);
-                int cy = y0 + (i / 2) * (cardH + gapY);
-                boolean exists = configExists(slot);
-
-                roundRect(g, cx, cy, cardW, cardH, 6, CARD_BG);
-                if (exists) {
-                    g.fill(cx + 1, cy + 8, cx + 3, cy + cardH - 8, accA());
-                }
-                g.text(font, "Config " + slot, cx + 10, cy + 8, exists ? WHITE : GRAY, false);
-                g.text(font, exists ? configDate(slot) : "Empty", cx + 10, cy + 26, GRAY, false);
-
-                int bw = 34;
-                int bh = 16;
-                int by = cy + (cardH - bh) / 2;
-                int xDel = cx + cardW - 8 - bw;
-                int xLoad = xDel - 6 - bw;
-                int xSave = xLoad - 6 - bw;
-
-                cfgButton(g, font, xSave, by, bw, bh, "Save", true, mouseX, mouseY);
-                cfgButton(g, font, xLoad, by, bw, bh, "Load", exists, mouseX, mouseY);
-                cfgButton(g, font, xDel, by, bw, bh, confirmDelSlot == slot ? "Sure?" : "Del", exists, mouseX, mouseY);
-
-                slotHits.add(new int[] {xSave, by, bw, bh, slot, 0});
-                if (exists) {
-                    slotHits.add(new int[] {xLoad, by, bw, bh, slot, 1});
-                    slotHits.add(new int[] {xDel, by, bw, bh, slot, 2});
-                }
-            }
-        }
-
-        private void runSlotAction(int slot, int action) {
-            if (action == 0) {
-                confirmDelSlot = -1;
-                flash(saveConfig(slot) ? "Config " + slot + " saved" : "Config " + slot + ": save failed");
-            } else if (action == 1) {
-                confirmDelSlot = -1;
-                flash(loadConfig(slot) ? "Config " + slot + " loaded" : "Config " + slot + ": load failed");
-            } else if (confirmDelSlot == slot) {
-                deleteConfig(slot);
-                confirmDelSlot = -1;
-                flash("Config " + slot + " deleted");
-            } else {
-                confirmDelSlot = slot;
-                confirmDelAt = System.currentTimeMillis();
-            }
-        }
         private VisualMenuScreen() {
             super(Component.literal("Visuals"));
         }
@@ -1630,10 +1772,11 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Compass", showCompass, VisualMod::toggleCompass, "compass"));
                 entries.add(new ToggleEntry("Modules List", showModules, VisualMod::toggleModules, null));
                 entries.add(new ToggleEntry("Armor Durability", showArmor, VisualMod::toggleArmor, null));
-                   entries.add(new ToggleEntry(
-                    pearlListening ? "Pearl Bind: press a key..." : "Pearl Bind: " + bindName(S("pearl.key")),
-                    S("pearl.key") != 0, VisualMod::startPearlBind, null));             entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud, "target"));
-    } else if (tab == 2) {                entries.add(new ToggleEntry("Click Pearl", clickPearl, VisualMod::toggleClickPearl, "pearl"));
+                entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud, "target"));
+            } else {
+                entries.add(new ToggleEntry("Click Pearl", clickPearl, VisualMod::toggleClickPearl, "pearl"));
+                entries.add(new ToggleEntry("Item Swap", itemSwap, VisualMod::toggleItemSwap, "swap"));
+                entries.add(new ToggleEntry("Binds Menu (Right Ctrl)", false, VisualMod::openBinds, null));
                 entries.add(new ToggleEntry("Reset HUD Offsets", false, VisualMod::resetHudOffsets, null));
                 entries.add(new ToggleEntry("Reset All Settings", false, VisualMod::resetAllSettings, null));
                 entries.add(new ToggleEntry("Disable All Visuals", false, VisualMod::disableAllVisuals, null));
@@ -1655,7 +1798,7 @@ public class VisualMod implements ClientModInitializer {
             int cols = 2;
             int cardH = 26;
             int gapY = 8;
-            int gridRows = tab == 3 ? 5 : Math.max(1, (entries.size() + cols - 1) / cols);
+            int gridRows = Math.max(1, (entries.size() + cols - 1) / cols);
             int panelW = Math.min(sw - 24, 520);
             int panelH = Math.min(sh - 24, 38 + gridRows * (cardH + gapY) + 28);
             int px = (sw - panelW) / 2;
@@ -1672,7 +1815,7 @@ public class VisualMod implements ClientModInitializer {
             }
 
             tabRects.clear();
-            String[] tabs = {"Visuals", "HUD", "Unilites", "Settings"};
+            String[] tabs = {"Visuals", "HUD", "Unilites"};
             int tx = px + 36;
             for (int i = 0; i < tabs.length; i++) {
                 int w = font.width(tabs[i]);
@@ -1730,15 +1873,8 @@ public class VisualMod implements ClientModInitializer {
                     entry.enabled ? accA() : TOGGLE_OFF_KNOB);
             }
 
-                        boolean recentMsg = tab == 3 && System.currentTimeMillis() - cfgMsgAt < 3000L;
-            if (tab == 3) {
-                drawConfigSlots(g, font, px + 16, gridTop, panelW - 32, mouseX, mouseY);
-            }
-            String footer = tab == 3
-                ? (recentMsg ? cfgMsg : "Save = store current setup   |   Load = apply   |   Del = erase (click twice)")
-                : "LMB toggle   |   RMB settings   |   ESC close   |   clicks: " + clickEvents;
-            g.text(font, footer, px + 16, py + panelH - 14, recentMsg ? GREEN : GRAY, false);
-                
+            g.text(font, "LMB toggle   |   RMB settings   |   ESC close   |   Binds: Right Ctrl   |   clicks: " + clickEvents,
+                px + 16, py + panelH - 14, GRAY, false);
 
             drawPopup(g, font, mouseX, mouseY);
 
@@ -1757,6 +1893,11 @@ public class VisualMod implements ClientModInitializer {
                 handleClickAt(mouseX, mouseY, 0);
             }
             leftWasDown = down;
+            boolean rdown = isRightDown(minecraft);
+            if (rdown && !rightWasDown) {
+                handleClickAt(mouseX, mouseY, 1);
+            }
+            rightWasDown = rdown;
         }
 
         private void drawPopup(GuiGraphicsExtractor g, Font font, int mouseX, int mouseY) {
@@ -1771,11 +1912,13 @@ public class VisualMod implements ClientModInitializer {
                 return;
             }
 
-            int pw = 230;
+            boolean hint = "pearl".equals(openFeature) || "swap".equals(openFeature);
+            int pw = 240;
             int ph = 26 + 6;
             for (Setting s : list) {
                 ph += (s.type == Setting.SLIDER) ? 30 : 22;
             }
+            if (hint) ph += 18;
             int px = Math.max(6, Math.min(anchor.x, width - pw - 6));
             int py = anchor.y + anchor.h + 4;
             if (py + ph > height - 6) {
@@ -1829,6 +1972,10 @@ public class VisualMod implements ClientModInitializer {
                     roundRect(g, knobX, swY + 1, swH - 2, swH - 2, (swH - 2) / 2, on ? accA() : TOGGLE_OFF_KNOB);
                 }
                 ry += r.h;
+            }
+
+            if (hint) {
+                g.text(font, "Set the key in Binds menu (Right Ctrl)", px + 12, ry + 6, GRAY, false);
             }
         }
 
@@ -1896,15 +2043,7 @@ public class VisualMod implements ClientModInitializer {
                     return true;
                 }
             }
-            if (tab == 3) {
-                for (int[] hit : slotHits) {
-                    if (mx >= hit[0] && mx <= hit[0] + hit[2] && my >= hit[1] && my <= hit[1] + hit[3]) {
-                        if (debounce()) return true;
-                        runSlotAction(hit[4], hit[5]);
-                        return true;
-                    }
-                }
-            }
+
             for (ToggleEntry entry : entries) {
                 if (mx >= entry.x && mx <= entry.x + entry.w
                     && my >= entry.y && my <= entry.y + entry.h) {
@@ -1935,146 +2074,190 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
+    // ------------------------------------------------------------------ меню биндов
+
+    private static final class BindsScreen extends Screen {
+        private final List<int[]> nameRects = new ArrayList<>(); // x, y, w, h
+        private final List<int[]> boxRects = new ArrayList<>();
+        private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
+        private boolean rightWasDown = isRightDown(Minecraft.getInstance());
+
+        private BindsScreen() {
+            super(Component.literal("Binds"));
+            capturingId = null;
+        }
+
+        @Override
+        public boolean isPauseScreen() {
+            return false;
+        }
+
+        @Override
+        public void onClose() {
+            capturingId = null;
+            super.onClose();
+        }
+
+        @Override
+        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+            super.extractRenderState(g, mouseX, mouseY, delta);
+            lastMouseX = mouseX;
+            lastMouseY = mouseY;
+            Font font = minecraft.font;
+            List<Feature> fs = features();
+
+            int cols = 2;
+            int gap = 6;
+            int rowsN = Math.max(1, (fs.size() + cols - 1) / cols);
+            int panelW = Math.min(width - 24, 560);
+            int panelH = Math.min(height - 24, 52 + rowsN * 28 + 30);
+            int px = (width - panelW) / 2;
+            int py = (height - panelH) / 2;
+
+            int avail = panelH - 52 - 30;
+            int rowH = Math.max(14, Math.min(22, avail / rowsN - gap));
+
+            roundRect(g, px, py, panelW, panelH, 8, MENU_BG);
+            g.fill(px + 1, py, px + panelW - 1, py + 1, CARD_BORDER);
+
+            int accent = pulse(0);
+            int headerY = py + 12;
+            for (int row = 0; row < 9; row++) {
+                int half = 4 - Math.abs(row - 4);
+                g.fill(px + 20 - half, headerY + row, px + 20 + half + 1, headerY + row + 1, accent);
+            }
+            g.text(font, "Binds", px + 36, headerY + 1, WHITE, false);
+            g.fill(px + 36, headerY + 12, px + 36 + font.width("Binds"), headerY + 13, accA());
+            g.text(font, "LMB on the key box: set   |   RMB: clear   |   Backspace/Delete while waiting: clear   |   M3 supported",
+                px + 36 + font.width("Binds") + 14, headerY + 1, GRAY, false);
+
+            nameRects.clear();
+            boxRects.clear();
+
+            int gridTop = py + 40;
+            int padX = 16;
+            int gapX = 12;
+            int cardW = (panelW - padX * 2 - gapX) / cols;
+
+            scanCapture(minecraft);
+
+            for (int i = 0; i < fs.size(); i++) {
+                Feature f = fs.get(i);
+                int col = i % cols;
+                int row = i / cols;
+                int cx = px + padX + col * (cardW + gapX);
+                int cy = gridTop + row * (rowH + gap);
+
+                boolean on = f.state != null && f.state.getAsBoolean();
+                boolean hovered = mouseX >= cx && mouseX <= cx + cardW && mouseY >= cy && mouseY <= cy + rowH;
+                roundRect(g, cx, cy, cardW, rowH, 5, CARD_BG);
+                if (hovered) {
+                    frame(g, cx, cy, cx + cardW, cy + rowH, 1, CARD_BORDER);
+                }
+                if (on) {
+                    g.fill(cx, cy + 3, cx + 2, cy + rowH - 3, accA());
+                }
+                int textY = cy + (rowH - 9) / 2;
+                g.text(font, f.title, cx + 10, textY, on || hovered ? WHITE : GRAY, false);
+                if (f.state == null) {
+                    String tag = "action";
+                    g.text(font, tag, cx + cardW - 66 - 8 - font.width(tag), textY, 0xFF6B687B, false);
+                }
+
+                int bw = 56;
+                int bh = rowH - 6;
+                int bx = cx + cardW - bw - 4;
+                int by = cy + 3;
+                boolean capturing = f.id.equals(capturingId);
+                Integer key = binds.get(f.id);
+                int bound = key == null ? 0 : key;
+                int boxCol = capturing ? pulse(0) : (bound != 0 ? trackOn() : TOGGLE_OFF_TRACK);
+                roundRect(g, bx, by, bw, bh, 4, boxCol);
+                String label = capturing ? "..." : keyName(bound);
+                int labelCol = capturing ? DARK : (bound != 0 ? WHITE : GRAY);
+                g.text(font, label, bx + (bw - font.width(label)) / 2, by + (bh - 9) / 2, labelCol, false);
+
+                nameRects.add(new int[] {cx, cy, cardW - bw - 8, rowH});
+                boxRects.add(new int[] {bx, by, bw, bh});
+            }
+
+            String foot = capturingId != null
+                ? "Press a key (or middle mouse)...   ESC cancel"
+                : "ESC - close   |   clicks: " + clickEvents;
+            g.text(font, foot, px + 16, py + panelH - 14, capturingId != null ? WHITE : GRAY, false);
+
+            // Запасной способ клика (если обычный обработчик не сработал)
+            boolean down = isLeftDown(minecraft);
+            if (down && !leftWasDown) {
+                handleClickAt(mouseX, mouseY, 0);
+            }
+            leftWasDown = down;
+            boolean rdown = isRightDown(minecraft);
+            if (rdown && !rightWasDown) {
+                handleClickAt(mouseX, mouseY, 1);
+            }
+            rightWasDown = rdown;
+        }
+
+        @Override
+        public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+            clickEvents++;
+            if (handleClickAt(lastMouseX, lastMouseY, event.button())) return true;
+            return super.mouseClicked(event, doubleClick);
+        }
+
+        private boolean handleClickAt(int mx, int my, int button) {
+            List<Feature> fs = features();
+            for (int i = 0; i < boxRects.size() && i < fs.size(); i++) {
+                int[] b = boxRects.get(i);
+                if (mx >= b[0] && mx <= b[0] + b[2] && my >= b[1] && my <= b[1] + b[3]) {
+                    if (debounce()) return true;
+                    Feature f = fs.get(i);
+                    if (button == 1) {
+                        binds.remove(f.id);
+                        saveBinds();
+                        capturingId = null;
+                    } else {
+                        capturingId = f.id;
+                        captureStart = System.currentTimeMillis();
+                    }
+                    return true;
+                }
+            }
+            for (int i = 0; i < nameRects.size() && i < fs.size(); i++) {
+                int[] r = nameRects.get(i);
+                if (mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) {
+                    if (debounce()) return true;
+                    Feature f = fs.get(i);
+                    if (f.state != null && button == 0) {
+                        f.action.run();
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean debounce() {
+            long now = System.currentTimeMillis();
+            if (now - lastClickTimeMs < 250) return true;
+            lastClickTimeMs = now;
+            return false;
+        }
+    }
+
     // ------------------------------------------------------------------ сохранение
-    // ------------------------------------------------------------------ конфиги (слоты)
 
-    private static final int CONFIG_SLOTS = 6;
-
-    private static Path configSlotPath(int slot) {
-        return FabricLoader.getInstance().getConfigDir().resolve("visualmod_config_" + slot + ".properties");
-    }
-
-    private static boolean configExists(int slot) {
-        return Files.exists(configSlotPath(slot));
-    }
-
-    private static String configDate(int slot) {
-        try {
-            long ms = Files.getLastModifiedTime(configSlotPath(slot)).toMillis();
-            return java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(
-                java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(ms), java.time.ZoneId.systemDefault()));
-        } catch (Exception e) {
-            return "saved";
-        }
-    }
-
-    private static void putFlag(Properties p, String key, boolean value) {
-        p.setProperty("f." + key, String.valueOf(value));
-    }
-
-    private static boolean getFlag(Properties p, String key, boolean def) {
-        String v = p.getProperty("f." + key);
-        return v == null ? def : Boolean.parseBoolean(v.trim());
-    }
-
-    private static boolean saveConfig(int slot) {
-        Properties p = new Properties();
-        for (Setting st : SETTINGS.values()) {
-            p.setProperty("s." + st.id, String.valueOf(st.value));
-        }
-        putFlag(p, "fullbright", fullbright);
-        putFlag(p, "hud", hud);
-        putFlag(p, "zoom", zoomEnabled);
-        putFlag(p, "hitbox", hitboxCustomizer);
-        putFlag(p, "performance", performanceBoost);
-        putFlag(p, "renderTweaks", renderTweaks);
-        putFlag(p, "keystrokes", keystrokes);
-        putFlag(p, "worldTweaks", worldTweaks);
-        putFlag(p, "pills", showPills);
-        putFlag(p, "compass", showCompass);
-        putFlag(p, "modules", showModules);
-        putFlag(p, "armor", showArmor);
-        putFlag(p, "targetHud", showTargetHud);
-        for (Map.Entry<String, int[]> en : offsets.entrySet()) {
-            p.setProperty("o." + en.getKey() + ".x", String.valueOf(en.getValue()[0]));
-            p.setProperty("o." + en.getKey() + ".y", String.valueOf(en.getValue()[1]));
-        }
-        try {
-            Path path = configSlotPath(slot);
-            Files.createDirectories(path.getParent());
-            try (OutputStream out = Files.newOutputStream(path)) {
-                p.store(out, "ThunderVisual config " + slot);
-            }
-            return true;
-        } catch (Exception ex) {
-            return false;
-        }
-    }
-
-    private static boolean loadConfig(int slot) {
-        Path path = configSlotPath(slot);
-        if (!Files.exists(path)) return false;
-        Properties p = new Properties();
-        try (InputStream in = Files.newInputStream(path)) {
-            p.load(in);
-        } catch (Exception ex) {
-            return false;
-        }
-
-        Minecraft mc = Minecraft.getInstance();
-
-        for (Setting st : SETTINGS.values()) {
-            String v = p.getProperty("s." + st.id);
-            if (v == null) continue;
-            try {
-                st.value = Math.max(st.min, Math.min(st.max, Integer.parseInt(v.trim())));
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        for (String key : offsets.keySet()) {
-            try {
-                int ox = Integer.parseInt(p.getProperty("o." + key + ".x", "0").trim());
-                int oy = Integer.parseInt(p.getProperty("o." + key + ".y", "0").trim());
-                offsets.put(key, new int[] {ox, oy});
-            } catch (NumberFormatException ignored) {
-            }
-        }
-
-        fullbright = getFlag(p, "fullbright", fullbright);
-        hud = getFlag(p, "hud", hud);
-        zoomEnabled = getFlag(p, "zoom", zoomEnabled);
-        hitboxCustomizer = getFlag(p, "hitbox", hitboxCustomizer);
-        renderTweaks = getFlag(p, "renderTweaks", renderTweaks);
-        keystrokes = getFlag(p, "keystrokes", keystrokes);
-        worldTweaks = getFlag(p, "worldTweaks", worldTweaks);
-        showPills = getFlag(p, "pills", showPills);
-        showCompass = getFlag(p, "compass", showCompass);
-        showModules = getFlag(p, "modules", showModules);
-        showArmor = getFlag(p, "armor", showArmor);
-        showTargetHud = getFlag(p, "targetHud", showTargetHud);
-        boolean wantPerf = getFlag(p, "performance", performanceBoost);
-
-        applyFullbright(mc);
-        applyZoom(mc);
-        if (wantPerf != performanceBoost) {
-            performanceBoost = wantPerf;
-            if (wantPerf) {
-                savedOptions.clear();
-                applyPerformance(mc, true);
-            } else {
-                applyPerformance(mc, false);
-            }
-        } else if (performanceBoost) {
-            applyPerformance(mc, true);
-        }
-
-        saveSettings();
-        saveOffsets();
-        return true;
-    }
-
-    private static void deleteConfig(int slot) {
-        try {
-            Files.deleteIfExists(configSlotPath(slot));
-        } catch (Exception ignored) {
-        }
-    }
     private static Path configPath() {
         return FabricLoader.getInstance().getConfigDir().resolve("visualmod_hud.properties");
     }
 
     private static Path settingsPath() {
         return FabricLoader.getInstance().getConfigDir().resolve("visualmod_settings.properties");
+    }
+
+    private static Path bindsPath() {
+        return FabricLoader.getInstance().getConfigDir().resolve("visualmod_binds.properties");
     }
 
     private static void loadOffsets() {
@@ -2135,6 +2318,37 @@ public class VisualMod implements ClientModInitializer {
             Files.createDirectories(settingsPath().getParent());
             try (OutputStream out = Files.newOutputStream(settingsPath())) {
                 props.store(out, "VisualMod settings");
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void loadBinds() {
+        Path path = bindsPath();
+        if (!Files.exists(path)) return;
+        Properties props = new Properties();
+        try (InputStream in = Files.newInputStream(path)) {
+            props.load(in);
+            for (String id : props.stringPropertyNames()) {
+                try {
+                    int k = Integer.parseInt(props.getProperty(id).trim());
+                    if (k != 0) binds.put(id, k);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void saveBinds() {
+        Properties props = new Properties();
+        for (Map.Entry<String, Integer> e : binds.entrySet()) {
+            props.setProperty(e.getKey(), String.valueOf(e.getValue()));
+        }
+        try {
+            Files.createDirectories(bindsPath().getParent());
+            try (OutputStream out = Files.newOutputStream(bindsPath())) {
+                props.store(out, "VisualMod binds");
             }
         } catch (Exception ignored) {
         }
