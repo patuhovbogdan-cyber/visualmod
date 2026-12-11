@@ -190,8 +190,6 @@ public class VisualMod implements ClientModInitializer {
     private static boolean showTargetHud = true;
     private static boolean clickPearl = false;
     private static boolean pearlWasDown = false;
-    private static boolean pearlWasDown = false;
-    
     private static int savedFov = 70;
     private static boolean fovSaved = false;
     private static Double savedGamma = null;
@@ -854,7 +852,7 @@ public class VisualMod implements ClientModInitializer {
 
     private static boolean pearlListening = false;
     private static boolean pearlArm = false;
-    private static boolean pearlWasDown = false;
+    
     private static Method glfwKey = null;
     private static Method glfwMouse = null;
     private static boolean glfwLooked = false;
