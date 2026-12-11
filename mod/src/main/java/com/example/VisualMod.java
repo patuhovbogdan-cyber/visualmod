@@ -219,6 +219,7 @@ public class VisualMod implements ClientModInitializer {
 
     // Click Pearl
     private static boolean middleWas = false;
+    private static boolean ctrlWas = false;
     private static int pearlPhase = 0; // 0 = ждём нажатие, 1 = ждём возврата на прежний слот
     private static int pearlRestoreSlot = -1;
     private static int pearlWait = 0;
@@ -1174,9 +1175,14 @@ public class VisualMod implements ClientModInitializer {
         while (menuKey.consumeClick()) {
             openMenuNextTick = true;
         }
-        while (bindsKey.consumeClick()) {
+                while (menuKey.consumeClick()) {
+            openMenuNextTick = true;
+        }
+        boolean ctrlDown = rawKeyDown(mc, 345);
+        if (ctrlDown && !ctrlWas) {
             openBindsNextTick = true;
         }
+        ctrlWas = ctrlDown;
 
         if (openMenuNextTick) {
             openMenuNextTick = false;
