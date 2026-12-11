@@ -191,6 +191,7 @@ public class VisualMod implements ClientModInitializer {
     private static boolean clickPearl = false;
     private static boolean pearlWasDown = false;
     private static boolean pearlWasDown = false;
+    
     private static int savedFov = 70;
     private static boolean fovSaved = false;
     private static Double savedGamma = null;
