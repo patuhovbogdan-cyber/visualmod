@@ -164,7 +164,7 @@ public class VisualMod implements ClientModInitializer {
 
         reg("compass", Setting.slider("compass.width", "Width", 120, 260, 170, " px"));
         reg("target", Setting.slider("target.hold", "Hold Time", 1, 8, 2, " s"));
-    }        reg("pearl", Setting.toggle("pearl.back", "Switch Back", true));
+    }   reg("pearl", Setting.toggle("pearl.back", "Switch Back", true));
 
     private static int S(String id) {
         Setting s = SETTINGS.get(id);
