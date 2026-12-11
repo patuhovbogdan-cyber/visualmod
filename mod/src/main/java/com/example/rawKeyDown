@@ -33,7 +33,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
-import org.lwjgl.glfw.GLFW;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -464,15 +463,44 @@ public class VisualMod implements ClientModInitializer {
         return windowHandleCache;
     }
 
+    private static Method glfwMouseMethod = null;
+    private static boolean glfwMouseResolved = false;
+
+    /** Нажата ли кнопка мыши (через рефлексию, чтобы не зависеть от GLFW при компиляции). */
+    private static boolean glfwMouseDown(long handle, int button) {
+        try {
+            if (!glfwMouseResolved) {
+                glfwMouseResolved = true;
+                Class<?> c = Class.forName("org.lwjgl.glfw.GLFW");
+                glfwMouseMethod = c.getMethod("glfwGetMouseButton", long.class, int.class);
+            }
+            if (glfwMouseMethod == null) return false;
+            return ((Integer) glfwMouseMethod.invoke(null, handle, button)) == 1;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Взмах рукой (сигнатура swing отличается в разных версиях, поэтому через рефлексию). */
+    private static void swingHand(LocalPlayer player) {
+        try {
+            for (Method m : player.getClass().getMethods()) {
+                if (m.getName().equals("swing") && m.getParameterCount() == 1
+                    && m.getParameterTypes()[0] == InteractionHand.class) {
+                    m.invoke(player, InteractionHand.MAIN_HAND);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** Нажата ли клавиша с кодом GLFW (или кнопка мыши M3..M8, если key >= MOUSE_M3). */
     private static boolean rawKeyDown(Minecraft mc, int key) {
         if (key >= MOUSE_M3 && key <= MOUSE_M3 + 5) { // 1000 = M3, 1001 = M4, 1002 = M5 ...
             long h = windowHandle(mc);
             if (h != 0L) {
-                try {
-                    return GLFW.glfwGetMouseButton(h, key - 998) == GLFW.GLFW_PRESS;
-                } catch (Throwable ignored) {
-                }
+                return glfwMouseDown(h, key - 998);
             }
             return key == MOUSE_M3 && isMiddleDown(mc);
         }
@@ -834,7 +862,7 @@ public class VisualMod implements ClientModInitializer {
             setSelectedSlot(player, slot);
         }
         mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-        player.swing(InteractionHand.MAIN_HAND);
+        swingHand(player);
 
         if (current != slot && current >= 0 && S("pearl.back") == 1) {
             pearlRestoreSlot = current;
