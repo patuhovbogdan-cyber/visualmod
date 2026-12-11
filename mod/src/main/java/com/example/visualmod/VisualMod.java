@@ -165,6 +165,7 @@ public class VisualMod implements ClientModInitializer {
         reg("compass", Setting.slider("compass.width", "Width", 120, 260, 170, " px"));
         reg("target", Setting.slider("target.hold", "Hold Time", 1, 8, 2, " s"));
         reg("pearl", Setting.toggle("pearl.back", "Switch Back", true));
+                SETTINGS.put("pearl.key", Setting.slider("pearl.key", "Bind", 0, 1100, 0, ""));
     }
 
     private static int S(String id) {
@@ -834,7 +835,104 @@ public class VisualMod implements ClientModInitializer {
             notifyPlayer("Click Pearl: no ender pearl in hotbar");
         }
     }
+    // ---- бинд для Click Pearl: клавиши и кнопки мыши ----
 
+    private static boolean pearlListening = false;
+    private static boolean pearlArm = false;
+    private static boolean pearlWasDown = false;
+    private static Method glfwKey = null;
+    private static Method glfwMouse = null;
+    private static boolean glfwLooked = false;
+
+    private static long windowHandle(Minecraft mc) {
+        try {
+            Object w = mc.getWindow();
+            for (String n : new String[] {"handle", "getWindow"}) {
+                try {
+                    Object r = w.getClass().getMethod(n).invoke(w);
+                    if (r instanceof Long) return (Long) r;
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0L;
+    }
+
+    private static void loadGlfw() {
+        if (glfwLooked) return;
+        glfwLooked = true;
+        try {
+            Class<?> c = Class.forName("org.lwjgl.glfw.GLFW");
+            glfwKey = c.getMethod("glfwGetKey", long.class, int.class);
+            glfwMouse = c.getMethod("glfwGetMouseButton", long.class, int.class);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** code: 1000 + кнопка мыши, иначе код клавиши GLFW. */
+    private static boolean inputDown(long win, int code) {
+        loadGlfw();
+        try {
+            if (code >= 1000) {
+                return glfwMouse != null && ((Integer) glfwMouse.invoke(null, win, code - 1000)) == 1;
+            }
+            return glfwKey != null && ((Integer) glfwKey.invoke(null, win, code)) == 1;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static int firstPressedInput(long win) {
+        for (int b = 0; b <= 7; b++) {
+            if (inputDown(win, 1000 + b)) return 1000 + b;
+        }
+        for (int k = 32; k <= 348; k++) {
+            if (inputDown(win, k)) return k;
+        }
+        return 0;
+    }
+
+    private static void setPearlBind(int code) {
+        Setting st = SETTINGS.get("pearl.key");
+        if (st != null) st.value = code;
+        saveSettings();
+    }
+
+    private static String bindName(int code) {
+        if (code == 0) return "None";
+        if (code >= 1000) {
+            int b = code - 1000;
+            if (b == 0) return "LMB";
+            if (b == 1) return "RMB";
+            if (b == 2) return "M3";
+            return "M" + (b + 1);
+        }
+        if (code >= 65 && code <= 90) return String.valueOf((char) code);
+        if (code >= 48 && code <= 57) return String.valueOf((char) code);
+        if (code >= 290 && code <= 301) return "F" + (code - 289);
+        switch (code) {
+            case 32: return "Space";
+            case 258: return "Tab";
+            case 257: return "Enter";
+            case 340: return "L-Shift";
+            case 344: return "R-Shift";
+            case 341: return "L-Ctrl";
+            case 345: return "R-Ctrl";
+            case 342: return "L-Alt";
+            case 346: return "R-Alt";
+            default: return "Key " + code;
+        }
+    }
+
+    private static void startPearlBind() {
+        if (windowHandle(Minecraft.getInstance()) == 0L) {
+            notifyPlayer("Bind: can't access the game window");
+            return;
+        }
+        pearlListening = !pearlListening;
+        pearlArm = false;
+    }
     private static void toggleClickPearl() {
         clickPearl = !clickPearl;
         notifyPlayer("Click Pearl -> " + onOff(clickPearl));
@@ -857,7 +955,33 @@ public class VisualMod implements ClientModInitializer {
 
         LocalPlayer player = mc.player;
         if (player == null) return;
-
+        long win = windowHandle(mc);
+        if (win != 0L) {
+            if (pearlListening) {
+                int pressed = firstPressedInput(win);
+                if (pressed == 0) {
+                    pearlArm = true;
+                } else if (pearlArm) {
+                    pearlListening = false;
+                    pearlWasDown = true;
+                    if (pressed == 259 || pressed == 261) {
+                        setPearlBind(0);
+                    } else if (pressed != 256) {
+                        setPearlBind(pressed);
+                        clickPearl = true;
+                    }
+                }
+            } else {
+                int bind = S("pearl.key");
+                if (bind != 0) {
+                    boolean down = inputDown(win, bind);
+                    if (down && !pearlWasDown && clickPearl && getCurrentScreen(mc) == null) {
+                        throwPearl(mc, player);
+                    }
+                    pearlWasDown = down;
+                }
+            }
+        }
         boolean pearlPressed = false;
         while (pearlKey.consumeClick()) {
             pearlPressed = true;
@@ -1495,7 +1619,9 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Compass", showCompass, VisualMod::toggleCompass, "compass"));
                 entries.add(new ToggleEntry("Modules List", showModules, VisualMod::toggleModules, null));
                 entries.add(new ToggleEntry("Armor Durability", showArmor, VisualMod::toggleArmor, null));
-                entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud, "target"));
+                   entries.add(new ToggleEntry(
+                    pearlListening ? "Pearl Bind: press a key..." : "Pearl Bind: " + bindName(S("pearl.key")),
+                    S("pearl.key") != 0, VisualMod::startPearlBind, null));             entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud, "target"));
     } else if (tab == 2) {                entries.add(new ToggleEntry("Click Pearl", clickPearl, VisualMod::toggleClickPearl, "pearl"));
                 entries.add(new ToggleEntry("Reset HUD Offsets", false, VisualMod::resetHudOffsets, null));
                 entries.add(new ToggleEntry("Reset All Settings", false, VisualMod::resetAllSettings, null));
