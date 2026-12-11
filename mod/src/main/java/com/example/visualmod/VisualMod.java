@@ -189,7 +189,8 @@ public class VisualMod implements ClientModInitializer {
     private static boolean showArmor = true;
     private static boolean showTargetHud = true;
     private static boolean clickPearl = false;
-    private static KeyMapping pearlKey;
+    private static boolean pearlWasDown = false;
+    private static boolean pearlWasDown = false;
     private static int savedFov = 70;
     private static boolean fovSaved = false;
     private static Double savedGamma = null;
@@ -244,7 +245,7 @@ public class VisualMod implements ClientModInitializer {
 
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.menu", InputConstants.KEY_RSHIFT, category));
-        pearlKey = KeyMappingHelper.registerKeyMapping(
+        
                         new KeyMapping("key.visualmod.pearl", InputConstants.KEY_G, category));
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
@@ -798,7 +799,20 @@ public class VisualMod implements ClientModInitializer {
         }
         return false;
     }
-
+    private static boolean isMiddleDown(Minecraft mc) {
+        try {
+            Object mh;
+            try {
+                mh = Minecraft.class.getField("mouseHandler").get(mc);
+            } catch (NoSuchFieldException e) {
+                mh = Minecraft.class.getMethod("mouseHandler").invoke(mc);
+            }
+            if (mh == null) return false;
+            return (Boolean) mh.getClass().getMethod("isMiddlePressed").invoke(mh);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
     private static void throwPearl(Minecraft mc, LocalPlayer player) {
         if (mc.gameMode == null) return;
         Object inv = player.getInventory();
@@ -982,13 +996,11 @@ public class VisualMod implements ClientModInitializer {
                 }
             }
         }
-        boolean pearlPressed = false;
-        while (pearlKey.consumeClick()) {
-            pearlPressed = true;
-        }
-        if (pearlPressed && clickPearl && getCurrentScreen(mc) == null) {
+        boolean pearlDown = isMiddleDown(mc);
+        if (pearlDown && !pearlWasDown && clickPearl && getCurrentScreen(mc) == null) {
             throwPearl(mc, player);
         }
+        pearlWasDown = pearlDown;
         if (renderTweaks) {
             if (S("tweaks.fire") == 1) clearFireVisual(player);
             if (S("tweaks.nausea") == 1) clearNausea(player);
