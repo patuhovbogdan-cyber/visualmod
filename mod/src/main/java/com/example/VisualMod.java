@@ -278,9 +278,12 @@ public class VisualMod implements ClientModInitializer {
         offsets.put("modules", new int[] {0, 0});
         offsets.put("armor", new int[] {0, 0});
         offsets.put("target", new int[] {0, 0});
-    }
+        offsets.put("target", new int[] {0, 0});
         offsets.put("potions", new int[] {0, 0});
         offsets.put("keys", new int[] {0, 0});
+    }
+    }
+        
     @Override
     public void onInitializeClient() {
         loadOffsets();
