@@ -282,7 +282,7 @@ public class VisualMod implements ClientModInitializer {
         offsets.put("potions", new int[] {0, 0});
         offsets.put("keys", new int[] {0, 0});
     }
-    }
+    
         
     @Override
     public void onInitializeClient() {
