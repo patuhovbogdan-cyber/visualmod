@@ -43,12 +43,15 @@ import java.nio.file.Path;
 import java.time.LocalTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.function.BooleanSupplier;
 
@@ -179,6 +182,12 @@ public class VisualMod implements ClientModInitializer {
         reg("swap", Setting.choice("swap.sphere", "Sphere Match",
             new String[] {"Name (Sfera/Sphere)", "Player Head", "Name or Head"}, 2));
         reg("swap", Setting.toggle("swap.msg", "Chat Messages", true));
+
+        reg("potions", Setting.choice("potions.pos", "Position", new String[] {"Left", "Right", "Bottom Left"}, 1));
+        reg("potions", Setting.slider("potions.max", "Max Rows", 3, 12, 8, ""));
+        reg("potions", Setting.choice("potions.sort", "Sort", new String[] {"Time", "Name"}, 0));
+        reg("potions", Setting.toggle("potions.icons", "Icons", true));
+        reg("potions", Setting.toggle("potions.warn", "Warn When Low", true));
     }
 
     private static int S(String id) {
@@ -203,6 +212,7 @@ public class VisualMod implements ClientModInitializer {
     private static boolean showModules = true;
     private static boolean showArmor = true;
     private static boolean showTargetHud = true;
+    private static boolean showPotions = true;
 
     private static int savedFov = 70;
     private static boolean fovSaved = false;
@@ -601,6 +611,7 @@ public class VisualMod implements ClientModInitializer {
         l.add(new Feature("modules", "Modules List", () -> showModules, VisualMod::toggleModules));
         l.add(new Feature("armor", "Armor Durability", () -> showArmor, VisualMod::toggleArmor));
         l.add(new Feature("target", "Target HUD", () -> showTargetHud, VisualMod::toggleTargetHud));
+        l.add(new Feature("potions", "Potions HUD", () -> showPotions, VisualMod::togglePotions));
         FEATURES = l;
         return l;
     }
@@ -762,7 +773,6 @@ public class VisualMod implements ClientModInitializer {
             setSelectedSlot(player, slot);
         }
         mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-
 
         if (current != slot && current >= 0 && S("pearl.back") == 1) {
             pearlRestoreSlot = current;
@@ -1124,6 +1134,11 @@ public class VisualMod implements ClientModInitializer {
         notifyPlayer("Target HUD -> " + onOff(showTargetHud));
     }
 
+    private static void togglePotions() {
+        showPotions = !showPotions;
+        notifyPlayer("Potions HUD -> " + onOff(showPotions));
+    }
+
     private static void resetHudOffsets() {
         for (int[] v : offsets.values()) {
             v[0] = 0;
@@ -1173,9 +1188,6 @@ public class VisualMod implements ClientModInitializer {
 
     private static void tick(Minecraft mc) {
         while (menuKey.consumeClick()) {
-            openMenuNextTick = true;
-        }
-                while (menuKey.consumeClick()) {
             openMenuNextTick = true;
         }
         boolean ctrlDown = rawKeyDown(mc, 345);
@@ -1279,6 +1291,7 @@ public class VisualMod implements ClientModInitializer {
         if (showModules) drawModules(g, mc);
         if (showArmor) drawArmor(g, mc, p);
         if (showTargetHud) drawTarget(g, mc);
+        if (showPotions) drawPotions(g, mc, p);
         if (keystrokes) drawKeystrokes(g, mc);
     }
 
@@ -1634,6 +1647,268 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
+    // ------------------------------------------------------------------ Potions HUD
+
+    private static final class PotionEntry {
+        String name = "Effect";
+        String path = null;
+        int amplifier = 0;
+        int ticks = 0;
+        boolean infinite = false;
+        int kind = 0; // 0 = полезный, 1 = вредный, 2 = нейтральный
+    }
+
+    private static Method potionBlit = null;
+    private static Object potionPipeline = null;
+    private static boolean potionBlitLooked = false;
+
+    /** Вызов метода без аргументов через рефлексию (работает при любых названиях классов в версии игры). */
+    private static Object call0(Object target, String name) {
+        if (target == null) return null;
+        try {
+            Method m = target.getClass().getMethod(name);
+            try {
+                m.setAccessible(true);
+            } catch (Throwable ignored) {
+            }
+            return m.invoke(target);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static List<PotionEntry> collectPotions(LocalPlayer p) {
+        List<PotionEntry> out = new ArrayList<>();
+        try {
+            Object col = call0(p, "getActiveEffects");
+            if (!(col instanceof Collection<?> c)) return out;
+            for (Object inst : c) {
+                PotionEntry e = new PotionEntry();
+                Object amp = call0(inst, "getAmplifier");
+                Object dur = call0(inst, "getDuration");
+                Object inf = call0(inst, "isInfiniteDuration");
+                if (amp instanceof Number an) e.amplifier = an.intValue();
+                if (dur instanceof Number dn) e.ticks = dn.intValue();
+                e.infinite = Boolean.TRUE.equals(inf) || e.ticks < 0;
+
+                Object holder = call0(inst, "getEffect");
+                Object effect = call0(holder, "value");
+                e.path = potionPath(holder, effect);
+                e.name = potionName(effect, e.path);
+                e.kind = potionKind(effect);
+                out.add(e);
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /** Путь эффекта в реестре (например "fire_resistance"), нужен для иконки. */
+    private static String potionPath(Object holder, Object effect) {
+        try {
+            Object keyOpt = call0(holder, "unwrapKey");
+            if (keyOpt instanceof Optional<?> opt && opt.isPresent()) {
+                Object key = opt.get();
+                String fallback = null;
+                for (Method m : key.getClass().getMethods()) {
+                    if (m.getParameterCount() != 0 || m.getReturnType() != Identifier.class) continue;
+                    Object id = m.invoke(key);
+                    if (id == null) continue;
+                    String s = id.toString();
+                    int i = s.indexOf(':');
+                    String path = i >= 0 ? s.substring(i + 1) : s;
+                    if (m.getName().equals("identifier") || m.getName().equals("location")) return path;
+                    if (!path.equals("mob_effect")) fallback = path;
+                }
+                if (fallback != null) return fallback;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object desc = call0(effect, "getDescriptionId");
+            if (desc != null) {
+                String s = desc.toString();
+                int i = s.lastIndexOf('.');
+                return i >= 0 ? s.substring(i + 1) : s;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String potionName(Object effect, String path) {
+        Object display = call0(effect, "getDisplayName");
+        if (display != null) {
+            Object str = call0(display, "getString");
+            if (str != null && !str.toString().isEmpty()) return str.toString();
+        }
+        if (path != null && !path.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (String part : path.split("_")) {
+                if (part.isEmpty()) continue;
+                if (sb.length() > 0) sb.append(' ');
+                sb.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+            }
+            if (sb.length() > 0) return sb.toString();
+        }
+        return "Effect";
+    }
+
+    private static int potionKind(Object effect) {
+        try {
+            Object cat = call0(effect, "getCategory");
+            if (cat instanceof Enum<?> en) {
+                String n = en.name();
+                if (n.contains("HARM")) return 1;
+                if (n.contains("NEUTRAL")) return 2;
+                return 0;
+            }
+            Object ben = call0(effect, "isBeneficial");
+            if (ben instanceof Boolean b) return b ? 0 : 1;
+        } catch (Throwable ignored) {
+        }
+        return 2;
+    }
+
+    private static String roman(int n) {
+        String[] r = {"", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"};
+        return n >= 1 && n <= 10 ? r[n] : String.valueOf(n);
+    }
+
+    private static String fmtPotion(PotionEntry e) {
+        if (e.infinite) return "inf";
+        int s = (e.ticks + 19) / 20;
+        if (s >= 3600) return (s / 3600) + "h" + ((s % 3600) / 60) + "m";
+        if (s >= 60) return (s / 60) + "m" + (s % 60) + "s";
+        return s + "s";
+    }
+
+    private static void lookPotionBlit() {
+        potionBlitLooked = true;
+        try {
+            for (Method m : GuiGraphicsExtractor.class.getMethods()) {
+                if (!m.getName().toLowerCase(Locale.ROOT).contains("sprite")) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length != 6 && pt.length != 7) continue;
+                if (pt[1] != Identifier.class) continue;
+                if (pt[2] != int.class || pt[3] != int.class || pt[4] != int.class || pt[5] != int.class) continue;
+                if (pt.length == 7 && pt[6] != int.class) continue;
+                potionBlit = m;
+                break;
+            }
+            if (potionBlit != null) {
+                Class<?> rp = Class.forName("net.minecraft.client.renderer.RenderPipelines");
+                potionPipeline = rp.getField("GUI_TEXTURED").get(null);
+            }
+        } catch (Throwable t) {
+            potionBlit = null;
+            potionPipeline = null;
+        }
+        if (potionPipeline == null) potionBlit = null;
+    }
+
+    /** Рисует настоящую иконку эффекта. Если не вышло, вернёт false и будет цветной квадрат. */
+    private static boolean drawEffectSprite(GuiGraphicsExtractor g, String path, int x, int y, int size) {
+        if (!potionBlitLooked) lookPotionBlit();
+        if (potionBlit == null || potionPipeline == null || path == null) return false;
+        try {
+            Identifier id = Identifier.fromNamespaceAndPath("minecraft", "mob_effect/" + path);
+            if (potionBlit.getParameterCount() == 7) {
+                potionBlit.invoke(g, potionPipeline, id, x, y, size, size, a(0xFFFFFFFF));
+            } else {
+                potionBlit.invoke(g, potionPipeline, id, x, y, size, size);
+            }
+            return true;
+        } catch (Throwable t) {
+            potionBlit = null;
+            return false;
+        }
+    }
+
+    private static void drawPotions(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
+        List<PotionEntry> list = collectPotions(p);
+        if (list.isEmpty()) return;
+
+        if (S("potions.sort") == 1) {
+            list.sort(Comparator.comparing((PotionEntry e) -> e.name));
+        } else {
+            list.sort(Comparator.comparingInt((PotionEntry e) -> e.infinite ? Integer.MAX_VALUE : e.ticks));
+        }
+        int maxRows = S("potions.max");
+        if (list.size() > maxRows) list = new ArrayList<>(list.subList(0, maxRows));
+
+        boolean icons = S("potions.icons") == 1;
+        boolean warn = S("potions.warn") == 1;
+        Font font = mc.font;
+        int n = list.size();
+        String[] names = new String[n];
+        String[] times = new String[n];
+        int nameW = font.width("Potions");
+        int timeW = 0;
+        for (int i = 0; i < n; i++) {
+            PotionEntry e = list.get(i);
+            int level = e.amplifier + 1;
+            names[i] = level > 1 ? e.name + " " + roman(level) : e.name;
+            times[i] = fmtPotion(e);
+            nameW = Math.max(nameW, font.width(names[i]));
+            timeW = Math.max(timeW, font.width(times[i]));
+        }
+
+        int iconW = icons ? 12 + 6 : 0;
+        int w = Math.max(110, 8 + iconW + nameW + 14 + timeW + 8);
+        int rowH = 16;
+        int h = 8 + 12 + 4 + n * rowH + 4;
+
+        int sw = mc.getWindow().getGuiScaledWidth();
+        int sh = mc.getWindow().getGuiScaledHeight();
+        int pos = S("potions.pos");
+        int x;
+        int y;
+        if (pos == 0) {
+            x = 6;
+            y = 46;
+        } else if (pos == 2) {
+            x = 6;
+            y = sh - h - 6;
+        } else {
+            x = sw - w - 6;
+            y = (sh - h) / 2;
+        }
+
+        roundRect(g, x, y, w, h, 6, a(panelBg()));
+
+        // Заголовок с маленькой склянкой
+        int accent = pulse(0);
+        int ix = x + 8;
+        int iy = y + 6;
+        roundRect(g, ix + 1, iy + 3, 8, 7, 2, a(accent));
+        g.fill(ix + 3, iy, ix + 7, iy + 3, a(accent));
+        g.text(font, "Potions", x + 22, y + 8, a(WHITE), true);
+        g.fill(x + 8, y + 21, x + w - 8, y + 22, a(0x33FFFFFF));
+
+        int ry = y + 25;
+        for (int i = 0; i < n; i++) {
+            PotionEntry e = list.get(i);
+            int rowY = ry + i * rowH;
+
+            if (icons) {
+                boolean ok = drawEffectSprite(g, e.path, x + 8, rowY + 1, 12);
+                if (!ok) {
+                    int col = e.kind == 1 ? RED : (e.kind == 2 ? GRAY : accent);
+                    roundRect(g, x + 8, rowY + 1, 12, 12, 3, a(col));
+                    String letter = e.name.isEmpty() ? "?" : e.name.substring(0, 1).toUpperCase(Locale.ROOT);
+                    g.text(font, letter, x + 14 - font.width(letter) / 2, rowY + 3, a(DARK), false);
+                }
+            }
+
+            g.text(font, names[i], x + 8 + iconW, rowY + 3, a(WHITE), true);
+
+            boolean low = warn && !e.infinite && e.ticks < 200;
+            int tc = low ? RED : GRAY;
+            g.text(font, times[i], x + w - 8 - font.width(times[i]), rowY + 3, a(tc), true);
+        }
+    }
+
     // ------------------------------------------------------------------ Keystrokes
 
     private static void updateKeys(Minecraft mc) {
@@ -1740,7 +2015,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static final class VisualMenuScreen extends Screen {
-        private int tab = 0; // 0 = Visuals, 1 = HUD, 2 = Unilites
+        private int tab = 0; // 0 = Visuals, 1 = HUD, 2 = Unilites, 3 = Settings
         private final List<int[]> tabRects = new ArrayList<>();
         private final List<ToggleEntry> entries = new ArrayList<>();
         private final List<SettingRow> rows = new ArrayList<>();
@@ -1828,6 +2103,7 @@ public class VisualMod implements ClientModInitializer {
                 confirmDelAt = System.currentTimeMillis();
             }
         }
+
         private VisualMenuScreen() {
             super(Component.literal("Visuals"));
         }
@@ -1857,6 +2133,7 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Modules List", showModules, VisualMod::toggleModules, null));
                 entries.add(new ToggleEntry("Armor Durability", showArmor, VisualMod::toggleArmor, null));
                 entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud, "target"));
+                entries.add(new ToggleEntry("Potions HUD", showPotions, VisualMod::togglePotions, "potions"));
             } else if (tab == 2) {
                 entries.add(new ToggleEntry("Click Pearl", clickPearl, VisualMod::toggleClickPearl, "pearl"));
                 entries.add(new ToggleEntry("Item Swap", itemSwap, VisualMod::toggleItemSwap, "swap"));
@@ -2344,7 +2621,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ сохранение
     // ------------------------------------------------------------------ конфиги (слоты)
 
     private static final int CONFIG_SLOTS = 6;
@@ -2396,6 +2672,7 @@ public class VisualMod implements ClientModInitializer {
         putFlag(p, "modules", showModules);
         putFlag(p, "armor", showArmor);
         putFlag(p, "targetHud", showTargetHud);
+        putFlag(p, "potions", showPotions);
         for (Map.Entry<String, int[]> en : offsets.entrySet()) {
             p.setProperty("o." + en.getKey() + ".x", String.valueOf(en.getValue()[0]));
             p.setProperty("o." + en.getKey() + ".y", String.valueOf(en.getValue()[1]));
@@ -2455,6 +2732,7 @@ public class VisualMod implements ClientModInitializer {
         showModules = getFlag(p, "modules", showModules);
         showArmor = getFlag(p, "armor", showArmor);
         showTargetHud = getFlag(p, "targetHud", showTargetHud);
+        showPotions = getFlag(p, "potions", showPotions);
         boolean wantPerf = getFlag(p, "performance", performanceBoost);
 
         applyFullbright(mc);
@@ -2482,6 +2760,9 @@ public class VisualMod implements ClientModInitializer {
         } catch (Exception ignored) {
         }
     }
+
+    // ------------------------------------------------------------------ сохранение
+
     private static Path configPath() {
         return FabricLoader.getInstance().getConfigDir().resolve("visualmod_hud.properties");
     }
