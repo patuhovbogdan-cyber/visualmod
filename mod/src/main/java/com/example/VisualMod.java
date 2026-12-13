@@ -2464,7 +2464,7 @@ public class VisualMod implements ClientModInitializer {
 
     private static void openHudEditor() {
         Minecraft mc = Minecraft.getInstance();
-        if (!openScreen(mc, new HudEditScreen())) {
+        if (!openScreen(mc, new HudMoveScreen())) {
             notifyPlayer("HUD editor: setScreen not found");
         }
     }
@@ -2679,7 +2679,141 @@ public class VisualMod implements ClientModInitializer {
             String hint = "Drag with LMB   |   RMB: reset one   |   ESC: save and close";
             g.text(font, hint, (sw - font.width(hint)) / 2, 30, WHITE, true);
         }
-    }
+     private static final class HudMoveScreen extends Screen {
+        private String dragId = null;
+        private int grabX = 0;
+        private int grabY = 0;
+        private int startOx = 0;
+        private int startOy = 0;
+        private final long openedAt = System.currentTimeMillis();
+
+        private HudMoveScreen() {
+            super(Component.literal("HUD Editor"));
+        }
+
+        @Override
+        public boolean isPauseScreen() {
+            return false;
+        }
+
+        @Override
+        public void onClose() {
+            saveOffsets();
+            super.onClose();
+        }
+
+        private int indexAt(Minecraft mc, int mx, int my) {
+            for (int i = HUD_IDS.length - 1; i >= 0; i--) {
+                int[] r = hudRect(HUD_IDS[i], mc);
+                if (mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) return i;
+            }
+            return -1;
+        }
+
+        private boolean overReset(int mx, int my) {
+            int resetW = 90;
+            int resetH = 16;
+            int resetX = (width - resetW) / 2;
+            int resetY = 58;
+            return mx >= resetX && mx <= resetX + resetW && my >= resetY && my <= resetY + resetH;
+        }
+
+        @Override
+        public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+            if (System.currentTimeMillis() - openedAt < 250L) return true;
+            Minecraft mc = minecraft;
+            int mx = lastMouseX;
+            int my = lastMouseY;
+
+            if (event.button() == 1) {
+                int idx = indexAt(mc, mx, my);
+                if (idx >= 0) {
+                    int[] o = off(HUD_IDS[idx]);
+                    o[0] = 0;
+                    o[1] = 0;
+                    saveOffsets();
+                }
+                return true;
+            }
+
+            if (dragId != null) {
+                saveOffsets();
+                dragId = null;
+                return true;
+            }
+            if (overReset(mx, my)) {
+                resetHudOffsets();
+                return true;
+            }
+            int idx = indexAt(mc, mx, my);
+            if (idx >= 0) {
+                dragId = HUD_IDS[idx];
+                int[] o = off(dragId);
+                grabX = mx;
+                grabY = my;
+                startOx = o[0];
+                startOy = o[1];
+            }
+            return true;
+        }
+
+        @Override
+        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+            super.extractRenderState(g, mouseX, mouseY, delta);
+            lastMouseX = mouseX;
+            lastMouseY = mouseY;
+            Minecraft mc = minecraft;
+            Font font = mc.font;
+            int sw = width;
+            int sh = height;
+
+            if (dragId != null) {
+                int[] o = off(dragId);
+                o[0] = startOx + (mouseX - grabX);
+                o[1] = startOy + (mouseY - grabY);
+                int[] r = hudRect(dragId, mc);
+                if (r[0] < 0) o[0] -= r[0];
+                if (r[0] + r[2] > sw) o[0] -= r[0] + r[2] - sw;
+                if (r[1] < 0) o[1] -= r[1];
+                if (r[1] + r[3] > sh) o[1] -= r[1] + r[3] - sh;
+            }
+
+            int dragIdx = -1;
+            if (dragId != null) {
+                for (int i = 0; i < HUD_IDS.length; i++) {
+                    if (HUD_IDS[i].equals(dragId)) dragIdx = i;
+                }
+            }
+            int hoverIdx = dragIdx >= 0 ? dragIdx : indexAt(mc, mouseX, mouseY);
+
+            for (int i = 0; i < HUD_IDS.length; i++) {
+                int[] r = hudRect(HUD_IDS[i], mc);
+                boolean active = i == hoverIdx;
+                boolean carried = i == dragIdx;
+                int fillCol = ((carried ? 0x77 : (active ? 0x55 : 0x33)) << 24) | (accA() & 0xFFFFFF);
+                g.fill(r[0], r[1], r[0] + r[2], r[1] + r[3], fillCol);
+                frame(g, r[0], r[1], r[0] + r[2], r[1] + r[3], carried ? 2 : 1, active ? WHITE : accA());
+                int ly = r[1] >= 11 ? r[1] - 10 : r[1] + r[3] + 2;
+                String label = carried ? HUD_NAMES[i] + "  (click to drop)" : HUD_NAMES[i];
+                g.text(font, label, r[0], ly, carried ? YELLOW : WHITE, true);
+            }
+
+            int resetW = 90;
+            int resetH = 16;
+            int resetX = (sw - resetW) / 2;
+            int resetY = 58;
+            boolean over = overReset(mouseX, mouseY);
+            roundRect(g, resetX, resetY, resetW, resetH, 4, over ? accA() : 0xFF2D2B38);
+            String rl = "Reset all";
+            g.text(font, rl, resetX + (resetW - font.width(rl)) / 2, resetY + (resetH - 9) / 2,
+                over ? DARK : WHITE, false);
+
+            String h1 = "Click a box to pick it up, move the mouse, click again to drop";
+            String h2 = "RMB on a box: reset it   |   ESC: save and close";
+            g.text(font, h1, (sw - font.width(h1)) / 2, 30, WHITE, true);
+            g.text(font, h2, (sw - font.width(h2)) / 2, 42, GRAY, true);
+        }
+    }   
     private static final class BindsScreen extends Screen {
         private final List<int[]> nameRects = new ArrayList<>(); // x, y, w, h
         private final List<int[]> boxRects = new ArrayList<>();
