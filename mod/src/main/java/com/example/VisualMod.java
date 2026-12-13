@@ -222,6 +222,7 @@ public class VisualMod implements ClientModInitializer {
     private static double extraAlpha = 1.0;
     private static boolean openMenuNextTick = false;
     private static boolean openBindsNextTick = false;
+    private static boolean closeEditorNextTick = false;
     private static long lastClickTimeMs = 0L;
     private static int clickEvents = 0;
     private static int lastMouseX = 0;
@@ -268,6 +269,10 @@ public class VisualMod implements ClientModInitializer {
     // Смещения элементов HUD
     private static final Map<String, int[]> offsets = new LinkedHashMap<>();
 
+    // Реальные размеры панелей HUD (для редактора положения)
+    private static final Map<String, int[]> LIVE = new HashMap<>();
+    private static final Map<String, Long> LIVE_AT = new HashMap<>();
+
     private static KeyMapping menuKey;
     private static KeyMapping bindsKey;
     private static KeyMapping pearlKey;
@@ -278,12 +283,10 @@ public class VisualMod implements ClientModInitializer {
         offsets.put("modules", new int[] {0, 0});
         offsets.put("armor", new int[] {0, 0});
         offsets.put("target", new int[] {0, 0});
-        offsets.put("target", new int[] {0, 0});
         offsets.put("potions", new int[] {0, 0});
         offsets.put("keys", new int[] {0, 0});
     }
-    
-        
+
     @Override
     public void onInitializeClient() {
         loadOffsets();
@@ -616,6 +619,7 @@ public class VisualMod implements ClientModInitializer {
         l.add(new Feature("armor", "Armor Durability", () -> showArmor, VisualMod::toggleArmor));
         l.add(new Feature("target", "Target HUD", () -> showTargetHud, VisualMod::toggleTargetHud));
         l.add(new Feature("potions", "Potions HUD", () -> showPotions, VisualMod::togglePotions));
+        l.add(new Feature("hudedit", "Move HUD Editor", null, VisualMod::openHudEditor));
         FEATURES = l;
         return l;
     }
@@ -1183,6 +1187,13 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
+    private static void openHudEditor() {
+        Minecraft mc = Minecraft.getInstance();
+        if (!openScreen(mc, new HudMoveScreen())) {
+            notifyPlayer("HUD editor: setScreen not found");
+        }
+    }
+
     private static void onSettingChanged(String feature) {
         saveSettings();
         if ("perf".equals(feature) && performanceBoost) {
@@ -1191,6 +1202,14 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void tick(Minecraft mc) {
+        if (closeEditorNextTick) {
+            closeEditorNextTick = false;
+            Object cur = getCurrentScreen(mc);
+            if (cur instanceof HudMoveScreen hs) {
+                hs.onClose();
+            }
+        }
+
         while (menuKey.consumeClick()) {
             openMenuNextTick = true;
         }
@@ -1301,6 +1320,18 @@ public class VisualMod implements ClientModInitializer {
 
     private static int[] off(String id) {
         return offsets.computeIfAbsent(id, k -> new int[] {0, 0});
+    }
+
+    /** Запоминает реальное положение панели (его использует редактор HUD). */
+    private static void live(String id, int x, int y, int w, int h) {
+        LIVE.put(id, new int[] {x, y, w, h});
+        LIVE_AT.put(id, System.currentTimeMillis());
+    }
+
+    private static int[] liveRect(String id) {
+        Long at = LIVE_AT.get(id);
+        if (at == null || System.currentTimeMillis() - at > 600L) return null;
+        return LIVE.get(id);
     }
 
     private static void frame(GuiGraphicsExtractor g, int l, int t, int r, int b, int th, int c) {
@@ -1434,13 +1465,13 @@ public class VisualMod implements ClientModInitializer {
         int x2 = 6 + o[0];
         int y2 = 26 + o[1];
 
-        drawPill(g, font, x1, y1, true,
+        int w1 = drawPill(g, font, x1, y1, true,
             new String[] {p.getName().getString(), String.valueOf(ping), String.valueOf(fps)},
             new String[] {"", "ms", "FPS"},
             new int[] {WHITE, pingColor, WHITE});
 
         LocalTime now = LocalTime.now();
-        drawPill(g, font, x2, y2, false,
+        int w2 = drawPill(g, font, x2, y2, false,
             new String[] {
                 String.format(Locale.ROOT, "%.0f  %.0f  %.0f", p.getX(), p.getY(), p.getZ()),
                 capitalize(p.getDirection().getName()),
@@ -1448,6 +1479,8 @@ public class VisualMod implements ClientModInitializer {
             },
             new String[] {"", "", ""},
             new int[] {WHITE, pulse(1), GRAY});
+
+        live("pills", x1, y1, Math.max(w1, w2), (y2 + 16) - y1);
     }
 
     private static int drawPill(GuiGraphicsExtractor g, Font font, int x, int y, boolean icon,
@@ -1524,6 +1557,8 @@ public class VisualMod implements ClientModInitializer {
         int x = mc.getWindow().getGuiScaledWidth() / 2 + 18 + o[0];
         int y = mc.getWindow().getGuiScaledHeight() / 2 + 18 + o[1];
 
+        live("target", x, y, w, h);
+
         extraAlpha = targetAlpha;
         try {
             roundRect(g, x, y, w, h, 4, a(panelBg()));
@@ -1558,6 +1593,7 @@ public class VisualMod implements ClientModInitializer {
         int x = cx - w / 2;
         int y = 6 + o[1];
 
+        live("compass", x, y, w, h);
         panel(g, x, y, w, h, pulse(2));
 
         double ppd = (w / 2.0 - 10) / 70.0;
@@ -1591,15 +1627,19 @@ public class VisualMod implements ClientModInitializer {
         int[] o = off("modules");
         int screenW = mc.getWindow().getGuiScaledWidth();
         int y = 6 + o[1];
+        int startY = y;
+        int maxW = 0;
 
         for (int i = 0; i < list.size(); i++) {
             String s = list.get(i);
             int w = font.width(s) + 14;
+            maxW = Math.max(maxW, w);
             int x = screenW - 6 - w + o[0];
             panel(g, x, y, w, 14, pulse(i * 1.3));
             g.text(font, s, x + 8, y + 3, a(WHITE), true);
             y += 16;
         }
+        live("modules", screenW - 6 - maxW + o[0], startY, maxW, Math.max(14, y - 2 - startY));
     }
 
     private static void drawArmor(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
@@ -1630,6 +1670,7 @@ public class VisualMod implements ClientModInitializer {
         int x = mc.getWindow().getGuiScaledWidth() - w - 6 + o[0];
         int y = mc.getWindow().getGuiScaledHeight() - h - 6 + o[1];
 
+        live("armor", x, y, w, h);
         panel(g, x, y, w, h, pulse(4));
 
         for (int r = 0; r < rows.size(); r++) {
@@ -1829,6 +1870,14 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
+    /** Базовое положение панели зелий без смещения (зависит от настройки Position). */
+    private static int[] potionsBase(int w, int h, int sw, int sh) {
+        int pos = S("potions.pos");
+        if (pos == 0) return new int[] {6, 46};
+        if (pos == 2) return new int[] {6, sh - h - 6};
+        return new int[] {sw - w - 6, (sh - h) / 2};
+    }
+
     private static void drawPotions(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
         List<PotionEntry> list = collectPotions(p);
         if (list.isEmpty()) return;
@@ -1865,22 +1914,12 @@ public class VisualMod implements ClientModInitializer {
 
         int sw = mc.getWindow().getGuiScaledWidth();
         int sh = mc.getWindow().getGuiScaledHeight();
-        int pos = S("potions.pos");
-        int x;
-        int y;
-        if (pos == 0) {
-            x = 6;
-            y = 46;
-        } else if (pos == 2) {
-            x = 6;
-            y = sh - h - 6;
-        } else {
-            x = sw - w - 6;
-            y = (sh - h) / 2;
-        }
-        int[] po = off("potions");
-        x += po[0];
-        y += po[1];
+        int[] base = potionsBase(w, h, sw, sh);
+        int[] o = off("potions");
+        int x = base[0] + o[0];
+        int y = base[1] + o[1];
+
+        live("potions", x, y, w, h);
         roundRect(g, x, y, w, h, 6, a(panelBg()));
 
         // Заголовок с маленькой склянкой
@@ -1957,25 +1996,48 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
+    /** Размеры блока клавиш: {общая ширина, общая высота, размер клавиши, промежуток, высота мыши, высота пробела}. */
+    private static int[] keysSize() {
+        int k = 18 + 4 * Math.max(1, Math.min(3, S("keys.size")));
+        int gap = 3;
+        int totalW = k * 3 + gap * 2;
+        boolean mouse = S("keys.mouse") == 1;
+        int mouseH = (int) (k * 0.8);
+        int spaceH = (int) (k * 0.55);
+        int totalH = k * 2 + gap + (mouse ? gap + mouseH : 0) + gap + spaceH;
+        return new int[] {totalW, totalH, k, gap, mouseH, spaceH};
+    }
+
+    /** Базовое положение блока клавиш без смещения (зависит от настройки Position). */
+    private static int[] keysBase(int totalW, int totalH, int sw, int sh) {
+        int pos = S("keys.pos");
+        int x0 = pos == 1 ? sw - totalW - 6 : 6;
+        int y0 = pos == 2 ? sh - totalH - 6 : (sh - totalH) / 2 + 24;
+        return new int[] {x0, y0};
+    }
+
     private static void drawKeystrokes(GuiGraphicsExtractor g, Minecraft mc) {
         Font font = mc.font;
         int sw = mc.getWindow().getGuiScaledWidth();
         int sh = mc.getWindow().getGuiScaledHeight();
 
-        int k = 18 + 4 * Math.max(1, Math.min(3, S("keys.size")));
-        int gap = 3;
-        int totalW = k * 3 + gap * 2;
+        int[] sz = keysSize();
+        int totalW = sz[0];
+        int totalH = sz[1];
+        int k = sz[2];
+        int gap = sz[3];
+        int mouseH = sz[4];
+        int spaceH = sz[5];
         boolean mouse = S("keys.mouse") == 1;
         boolean showCps = S("keys.cps") == 1;
-        int mouseH = (int) (k * 0.8);
-        int spaceH = (int) (k * 0.55);
-        int totalH = k * 2 + gap + (mouse ? gap + mouseH : 0) + gap + spaceH;
 
-        int pos = S("keys.pos");
-        int x0 = pos == 1 ? sw - totalW - 6 : 6;
-        int y0 = pos == 2 ? sh - totalH - 6 : (sh - totalH) / 2 + 24;
-        x0 += off("keys")[0];
-        y0 += off("keys")[1];
+        int[] base = keysBase(totalW, totalH, sw, sh);
+        int[] o = off("keys");
+        int x0 = base[0] + o[0];
+        int y0 = base[1] + o[1];
+
+        live("keys", x0, y0, totalW, totalH);
+
         drawKey(g, font, x0 + k + gap, y0, k, k, "W", keyAmt[0]);
         int y1 = y0 + k + gap;
         drawKey(g, font, x0, y1, k, k, "A", keyAmt[1]);
@@ -2141,10 +2203,11 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Armor Durability", showArmor, VisualMod::toggleArmor, null));
                 entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud, "target"));
                 entries.add(new ToggleEntry("Potions HUD", showPotions, VisualMod::togglePotions, "potions"));
-            } else if (tab == 2) {                entries.add(new ToggleEntry("Move HUD", false, VisualMod::openHudEditor, null));
+            } else if (tab == 2) {
                 entries.add(new ToggleEntry("Click Pearl", clickPearl, VisualMod::toggleClickPearl, "pearl"));
                 entries.add(new ToggleEntry("Item Swap", itemSwap, VisualMod::toggleItemSwap, "swap"));
                 entries.add(new ToggleEntry("Binds Menu (Right Ctrl)", false, VisualMod::openBinds, null));
+                entries.add(new ToggleEntry("Move HUD (drag)", false, VisualMod::openHudEditor, null));
                 entries.add(new ToggleEntry("Reset HUD Offsets", false, VisualMod::resetHudOffsets, null));
                 entries.add(new ToggleEntry("Reset All Settings", false, VisualMod::resetAllSettings, null));
                 entries.add(new ToggleEntry("Disable All Visuals", false, VisualMod::disableAllVisuals, null));
@@ -2457,363 +2520,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     // ------------------------------------------------------------------ меню биндов
-    // ------------------------------------------------------------------ редактор HUD (перетаскивание)
 
-    private static final String[] HUD_IDS = {"pills", "compass", "modules", "armor", "target", "potions", "keys"};
-    private static final String[] HUD_NAMES = {"Pills", "Compass", "Modules", "Armor", "Target HUD", "Potions", "Keystrokes"};
-
-    private static void openHudEditor() {
-        Minecraft mc = Minecraft.getInstance();
-        if (!openScreen(mc, new HudMoveScreen())) {
-            notifyPlayer("HUD editor: setScreen not found");
-        }
-    }
-
-    /** Текущее положение элемента HUD на экране: {x, y, ширина, высота}. */
-    private static int[] hudRect(String id, Minecraft mc) {
-        int sw = mc.getWindow().getGuiScaledWidth();
-        int sh = mc.getWindow().getGuiScaledHeight();
-        int[] o = off(id);
-        LocalPlayer p = mc.player;
-        Font font = mc.font;
-        switch (id) {
-            case "pills":
-                return new int[] {6 + o[0], 6 + o[1], 140, 36};
-            case "compass": {
-                int w = S("compass.width");
-                return new int[] {sw / 2 - w / 2 + o[0], 6 + o[1], w, 16};
-            }
-            case "modules": {
-                List<String> list = new ArrayList<>();
-                if (fullbright) list.add("Fullbright");
-                if (zoomEnabled) list.add("Zoom");
-                if (hitboxCustomizer) list.add("Hitbox");
-                if (performanceBoost) list.add("Boost");
-                if (renderTweaks) list.add("Tweaks");
-                if (worldTweaks) list.add("World");
-                if (clickPearl) list.add("Pearl");
-                list.add("Hand: Right");
-                int maxW = 40;
-                for (String s : list) {
-                    maxW = Math.max(maxW, font.width(s) + 14);
-                }
-                int h = list.size() * 16 - 2;
-                return new int[] {sw - 6 - maxW + o[0], 6 + o[1], maxW, h};
-            }
-            case "armor": {
-                int rows = 0;
-                if (p != null) {
-                    ItemStack[] st = {
-                        p.getItemBySlot(EquipmentSlot.HEAD),
-                        p.getItemBySlot(EquipmentSlot.CHEST),
-                        p.getItemBySlot(EquipmentSlot.LEGS),
-                        p.getItemBySlot(EquipmentSlot.FEET),
-                        p.getMainHandItem()
-                    };
-                    for (ItemStack s : st) {
-                        if (!s.isEmpty() && s.isDamageableItem()) rows++;
-                    }
-                }
-                if (rows == 0) rows = 2;
-                int w = 8 + 26 + 44 + 6 + font.width("100%") + 8;
-                int h = 6 + rows * 11 + 3;
-                return new int[] {sw - w - 6 + o[0], sh - h - 6 + o[1], w, h};
-            }
-            case "target":
-                return new int[] {sw / 2 + 18 + o[0], sh / 2 + 18 + o[1], 120, 38};
-            case "potions": {
-                int n = 2;
-                if (p != null) {
-                    int c = collectPotions(p).size();
-                    if (c > 0) n = Math.min(c, S("potions.max"));
-                }
-                int w = 120;
-                int h = 8 + 12 + 4 + n * 16 + 4;
-                int pos = S("potions.pos");
-                int x;
-                int y;
-                if (pos == 0) {
-                    x = 6;
-                    y = 46;
-                } else if (pos == 2) {
-                    x = 6;
-                    y = sh - h - 6;
-                } else {
-                    x = sw - w - 6;
-                    y = (sh - h) / 2;
-                }
-                return new int[] {x + o[0], y + o[1], w, h};
-            }
-            default: {
-                int k = 18 + 4 * Math.max(1, Math.min(3, S("keys.size")));
-                int gap = 3;
-                int totalW = k * 3 + gap * 2;
-                boolean mouse = S("keys.mouse") == 1;
-                int mouseH = (int) (k * 0.8);
-                int spaceH = (int) (k * 0.55);
-                int totalH = k * 2 + gap + (mouse ? gap + mouseH : 0) + gap + spaceH;
-                int pos = S("keys.pos");
-                int x0 = pos == 1 ? sw - totalW - 6 : 6;
-                int y0 = pos == 2 ? sh - totalH - 6 : (sh - totalH) / 2 + 24;
-                return new int[] {x0 + o[0], y0 + o[1], totalW, totalH};
-            }
-        }
-    }
-
-    private static final class HudEditScreen extends Screen {
-        private String dragId = null;
-        private int grabX = 0;
-        private int grabY = 0;
-        private int startOx = 0;
-        private int startOy = 0;
-        private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
-        private boolean rightWasDown = isRightDown(Minecraft.getInstance());
-
-        private HudEditScreen() {
-            super(Component.literal("HUD Editor"));
-        }
-
-        @Override
-        public boolean isPauseScreen() {
-            return false;
-        }
-
-        @Override
-        public void onClose() {
-            saveOffsets();
-            super.onClose();
-        }
-
-        private int indexAt(Minecraft mc, int mx, int my) {
-            for (int i = HUD_IDS.length - 1; i >= 0; i--) {
-                int[] r = hudRect(HUD_IDS[i], mc);
-                if (mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) return i;
-            }
-            return -1;
-        }
-
-        @Override
-        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
-            super.extractRenderState(g, mouseX, mouseY, delta);
-            lastMouseX = mouseX;
-            lastMouseY = mouseY;
-            Minecraft mc = minecraft;
-            Font font = mc.font;
-            int sw = width;
-            int sh = height;
-
-            boolean down = isLeftDown(mc);
-            boolean rdown = isRightDown(mc);
-
-            int resetW = 90;
-            int resetH = 16;
-            int resetX = (sw - resetW) / 2;
-            int resetY = 46;
-            boolean overReset = mouseX >= resetX && mouseX <= resetX + resetW
-                && mouseY >= resetY && mouseY <= resetY + resetH;
-
-            if (down && !leftWasDown) {
-                if (overReset) {
-                    resetHudOffsets();
-                } else {
-                    int idx = indexAt(mc, mouseX, mouseY);
-                    if (idx >= 0) {
-                        dragId = HUD_IDS[idx];
-                        int[] o = off(dragId);
-                        grabX = mouseX;
-                        grabY = mouseY;
-                        startOx = o[0];
-                        startOy = o[1];
-                    }
-                }
-            }
-            if (!down && dragId != null) {
-                saveOffsets();
-                dragId = null;
-            }
-            if (down && dragId != null) {
-                int[] o = off(dragId);
-                o[0] = startOx + (mouseX - grabX);
-                o[1] = startOy + (mouseY - grabY);
-                int[] r = hudRect(dragId, mc);
-                if (r[0] < 0) o[0] -= r[0];
-                if (r[0] + r[2] > sw) o[0] -= r[0] + r[2] - sw;
-                if (r[1] < 0) o[1] -= r[1];
-                if (r[1] + r[3] > sh) o[1] -= r[1] + r[3] - sh;
-            }
-            if (rdown && !rightWasDown) {
-                int idx = indexAt(mc, mouseX, mouseY);
-                if (idx >= 0) {
-                    int[] o = off(HUD_IDS[idx]);
-                    o[0] = 0;
-                    o[1] = 0;
-                    saveOffsets();
-                }
-            }
-            leftWasDown = down;
-            rightWasDown = rdown;
-
-            int dragIdx = -1;
-            if (dragId != null) {
-                for (int i = 0; i < HUD_IDS.length; i++) {
-                    if (HUD_IDS[i].equals(dragId)) dragIdx = i;
-                }
-            }
-            int hoverIdx = dragIdx >= 0 ? dragIdx : indexAt(mc, mouseX, mouseY);
-
-            for (int i = 0; i < HUD_IDS.length; i++) {
-                int[] r = hudRect(HUD_IDS[i], mc);
-                boolean active = i == hoverIdx;
-                int fillCol = ((active ? 0x55 : 0x33) << 24) | (accA() & 0xFFFFFF);
-                g.fill(r[0], r[1], r[0] + r[2], r[1] + r[3], fillCol);
-                frame(g, r[0], r[1], r[0] + r[2], r[1] + r[3], 1, active ? WHITE : accA());
-                int ly = r[1] >= 11 ? r[1] - 10 : r[1] + r[3] + 2;
-                g.text(font, HUD_NAMES[i], r[0], ly, WHITE, true);
-            }
-
-            roundRect(g, resetX, resetY, resetW, resetH, 4, overReset ? accA() : 0xFF2D2B38);
-            String rl = "Reset all";
-            g.text(font, rl, resetX + (resetW - font.width(rl)) / 2, resetY + (resetH - 9) / 2,
-                overReset ? DARK : WHITE, false);
-
-            String hint = "Drag with LMB   |   RMB: reset one   |   ESC: save and close";
-            g.text(font, hint, (sw - font.width(hint)) / 2, 30, WHITE, true);
-        }
-     private static final class HudMoveScreen extends Screen {
-        private String dragId = null;
-        private int grabX = 0;
-        private int grabY = 0;
-        private int startOx = 0;
-        private int startOy = 0;
-        private final long openedAt = System.currentTimeMillis();
-
-        private HudMoveScreen() {
-            super(Component.literal("HUD Editor"));
-        }
-
-        @Override
-        public boolean isPauseScreen() {
-            return false;
-        }
-
-        @Override
-        public void onClose() {
-            saveOffsets();
-            super.onClose();
-        }
-
-        private int indexAt(Minecraft mc, int mx, int my) {
-            for (int i = HUD_IDS.length - 1; i >= 0; i--) {
-                int[] r = hudRect(HUD_IDS[i], mc);
-                if (mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) return i;
-            }
-            return -1;
-        }
-
-        private boolean overReset(int mx, int my) {
-            int resetW = 90;
-            int resetH = 16;
-            int resetX = (width - resetW) / 2;
-            int resetY = 58;
-            return mx >= resetX && mx <= resetX + resetW && my >= resetY && my <= resetY + resetH;
-        }
-
-        @Override
-        public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-            if (System.currentTimeMillis() - openedAt < 250L) return true;
-            Minecraft mc = minecraft;
-            int mx = lastMouseX;
-            int my = lastMouseY;
-
-            if (event.button() == 1) {
-                int idx = indexAt(mc, mx, my);
-                if (idx >= 0) {
-                    int[] o = off(HUD_IDS[idx]);
-                    o[0] = 0;
-                    o[1] = 0;
-                    saveOffsets();
-                }
-                return true;
-            }
-
-            if (dragId != null) {
-                saveOffsets();
-                dragId = null;
-                return true;
-            }
-            if (overReset(mx, my)) {
-                resetHudOffsets();
-                return true;
-            }
-            int idx = indexAt(mc, mx, my);
-            if (idx >= 0) {
-                dragId = HUD_IDS[idx];
-                int[] o = off(dragId);
-                grabX = mx;
-                grabY = my;
-                startOx = o[0];
-                startOy = o[1];
-            }
-            return true;
-        }
-
-        @Override
-        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
-            super.extractRenderState(g, mouseX, mouseY, delta);
-            lastMouseX = mouseX;
-            lastMouseY = mouseY;
-            Minecraft mc = minecraft;
-            Font font = mc.font;
-            int sw = width;
-            int sh = height;
-
-            if (dragId != null) {
-                int[] o = off(dragId);
-                o[0] = startOx + (mouseX - grabX);
-                o[1] = startOy + (mouseY - grabY);
-                int[] r = hudRect(dragId, mc);
-                if (r[0] < 0) o[0] -= r[0];
-                if (r[0] + r[2] > sw) o[0] -= r[0] + r[2] - sw;
-                if (r[1] < 0) o[1] -= r[1];
-                if (r[1] + r[3] > sh) o[1] -= r[1] + r[3] - sh;
-            }
-
-            int dragIdx = -1;
-            if (dragId != null) {
-                for (int i = 0; i < HUD_IDS.length; i++) {
-                    if (HUD_IDS[i].equals(dragId)) dragIdx = i;
-                }
-            }
-            int hoverIdx = dragIdx >= 0 ? dragIdx : indexAt(mc, mouseX, mouseY);
-
-            for (int i = 0; i < HUD_IDS.length; i++) {
-                int[] r = hudRect(HUD_IDS[i], mc);
-                boolean active = i == hoverIdx;
-                boolean carried = i == dragIdx;
-                int fillCol = ((carried ? 0x77 : (active ? 0x55 : 0x33)) << 24) | (accA() & 0xFFFFFF);
-                g.fill(r[0], r[1], r[0] + r[2], r[1] + r[3], fillCol);
-                frame(g, r[0], r[1], r[0] + r[2], r[1] + r[3], carried ? 2 : 1, active ? WHITE : accA());
-                int ly = r[1] >= 11 ? r[1] - 10 : r[1] + r[3] + 2;
-                String label = carried ? HUD_NAMES[i] + "  (click to drop)" : HUD_NAMES[i];
-                g.text(font, label, r[0], ly, carried ? YELLOW : WHITE, true);
-            }
-
-            int resetW = 90;
-            int resetH = 16;
-            int resetX = (sw - resetW) / 2;
-            int resetY = 58;
-            boolean over = overReset(mouseX, mouseY);
-            roundRect(g, resetX, resetY, resetW, resetH, 4, over ? accA() : 0xFF2D2B38);
-            String rl = "Reset all";
-            g.text(font, rl, resetX + (resetW - font.width(rl)) / 2, resetY + (resetH - 9) / 2,
-                over ? DARK : WHITE, false);
-
-            String h1 = "Click a box to pick it up, move the mouse, click again to drop";
-            String h2 = "RMB on a box: reset it   |   ESC: save and close";
-            g.text(font, h1, (sw - font.width(h1)) / 2, 30, WHITE, true);
-            g.text(font, h2, (sw - font.width(h2)) / 2, 42, GRAY, true);
-        }
-    }   
     private static final class BindsScreen extends Screen {
         private final List<int[]> nameRects = new ArrayList<>(); // x, y, w, h
         private final List<int[]> boxRects = new ArrayList<>();
@@ -2981,6 +2688,254 @@ public class VisualMod implements ClientModInitializer {
             if (now - lastClickTimeMs < 250) return true;
             lastClickTimeMs = now;
             return false;
+        }
+    }
+
+    // ------------------------------------------------------------------ редактор положения HUD
+
+    private static String hudName(String id) {
+        switch (id) {
+            case "pills": return "Info Pills";
+            case "compass": return "Compass";
+            case "modules": return "Modules";
+            case "armor": return "Armor";
+            case "target": return "Target HUD";
+            case "potions": return "Potions";
+            default: return "Keystrokes";
+        }
+    }
+
+    /** Приблизительное положение панели, если она сейчас не нарисована (например, нет цели). */
+    private static int[] fallbackRect(String id, int sw, int sh) {
+        int[] o = off(id);
+        switch (id) {
+            case "pills":
+                return new int[] {6 + o[0], 6 + o[1], 150, 36};
+            case "compass": {
+                int w = S("compass.width");
+                return new int[] {sw / 2 - w / 2 + o[0], 6 + o[1], w, 16};
+            }
+            case "modules":
+                return new int[] {sw - 6 - 84 + o[0], 6 + o[1], 84, 48};
+            case "armor":
+                return new int[] {sw - 6 - 116 + o[0], sh - 6 - 64 + o[1], 116, 64};
+            case "target":
+                return new int[] {sw / 2 + 18 + o[0], sh / 2 + 18 + o[1], 120, 38};
+            case "potions": {
+                int[] b = potionsBase(130, 70, sw, sh);
+                return new int[] {b[0] + o[0], b[1] + o[1], 130, 70};
+            }
+            default: {
+                int[] s = keysSize();
+                int[] b = keysBase(s[0], s[1], sw, sh);
+                return new int[] {b[0] + o[0], b[1] + o[1], s[0], s[1]};
+            }
+        }
+    }
+
+    private static int[] hudRect(String id, int sw, int sh) {
+        int[] r = liveRect(id);
+        return r != null ? r : fallbackRect(id, sw, sh);
+    }
+
+    private static final class HudMoveScreen extends Screen {
+        private static final String[] IDS = {"pills", "compass", "modules", "armor", "target", "potions", "keys"};
+
+        private String dragId = null;
+        private String selId = "pills";
+        private int lastMx = 0;
+        private int lastMy = 0;
+        private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
+        private boolean rightWasDown = isRightDown(Minecraft.getInstance());
+        private final boolean[] kWas = new boolean[512];
+        private final long[] downSince = new long[512];
+        private final long[] lastFire = new long[512];
+        private final int[] resetBtn = new int[4];
+        private final int[] doneBtn = new int[4];
+
+        private HudMoveScreen() {
+            super(Component.literal("Move HUD"));
+        }
+
+        @Override
+        public boolean isPauseScreen() {
+            return false;
+        }
+
+        @Override
+        public void onClose() {
+            saveOffsets();
+            super.onClose();
+        }
+
+        private boolean edge(Minecraft mc, int key) {
+            boolean d = rawKeyDown(mc, key);
+            boolean e = d && !kWas[key];
+            kWas[key] = d;
+            return e;
+        }
+
+        /** Срабатывает при нажатии и затем повторяется, пока клавиша удерживается. */
+        private boolean repeat(Minecraft mc, int key) {
+            boolean d = rawKeyDown(mc, key);
+            long now = System.currentTimeMillis();
+            if (!d) {
+                downSince[key] = 0L;
+                return false;
+            }
+            if (downSince[key] == 0L) {
+                downSince[key] = now;
+                lastFire[key] = now;
+                return true;
+            }
+            if (now - downSince[key] > 300L && now - lastFire[key] > 30L) {
+                lastFire[key] = now;
+                return true;
+            }
+            return false;
+        }
+
+        private String pick(int mx, int my, int sw, int sh) {
+            for (int i = IDS.length - 1; i >= 0; i--) {
+                int[] r = hudRect(IDS[i], sw, sh);
+                if (mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) {
+                    return IDS[i];
+                }
+            }
+            return null;
+        }
+
+        private void moveBy(String id, int dx, int dy, int sw, int sh) {
+            int[] r = hudRect(id, sw, sh);
+            int[] o = off(id);
+            int nx = Math.max(0, Math.min(Math.max(0, sw - r[2]), r[0] + dx));
+            int ny = Math.max(0, Math.min(Math.max(0, sh - r[3]), r[1] + dy));
+            if (Math.abs((nx + r[2] / 2) - sw / 2) <= 3 && dx != 0) {
+                nx = sw / 2 - r[2] / 2;
+            }
+            o[0] += nx - r[0];
+            o[1] += ny - r[1];
+        }
+
+        private boolean hit(int[] b, int mx, int my) {
+            return mx >= b[0] && mx <= b[0] + b[2] && my >= b[1] && my <= b[1] + b[3];
+        }
+
+        private void button(GuiGraphicsExtractor g, Font font, int[] b, int x, int y, int w, int h,
+                            String label, int mx, int my) {
+            b[0] = x;
+            b[1] = y;
+            b[2] = w;
+            b[3] = h;
+            boolean hov = hit(b, mx, my);
+            roundRect(g, x, y, w, h, 4, hov ? accA() : 0xFF2D2B38);
+            g.text(font, label, x + (w - font.width(label)) / 2, y + (h - 9) / 2, hov ? DARK : WHITE, false);
+        }
+
+        @Override
+        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+            super.extractRenderState(g, mouseX, mouseY, delta);
+            lastMouseX = mouseX;
+            lastMouseY = mouseY;
+            Minecraft mc = minecraft;
+            Font font = mc.font;
+            int sw = width;
+            int sh = height;
+
+            // Рамки всех панелей
+            for (String id : IDS) {
+                int[] r = hudRect(id, sw, sh);
+                boolean selected = id.equals(selId);
+                boolean dragging = id.equals(dragId);
+                boolean hover = id.equals(pick(mouseX, mouseY, sw, sh));
+                int fillCol = (dragging ? 0x50 : (hover ? 0x40 : 0x28) << 24) | (accA() & 0xFFFFFF);
+                g.fill(r[0], r[1], r[0] + r[2], r[1] + r[3], fillCol);
+                frame(g, r[0], r[1], r[0] + r[2], r[1] + r[3], selected ? 2 : 1, selected ? WHITE : accA());
+
+                String label = hudName(id);
+                int lw = font.width(label);
+                int ly = r[1] - 11 >= 0 ? r[1] - 11 : r[1] + r[3] + 2;
+                int lx = Math.max(2, Math.min(sw - lw - 6, r[0]));
+                roundRect(g, lx - 2, ly - 1, lw + 6, 11, 3, 0xE0121218);
+                g.text(font, label, lx + 1, ly, selected ? WHITE : GRAY, false);
+            }
+
+            // Подсказка и кнопки
+            String hint1 = "Drag with LMB   |   RMB: reset element   |   Tab: select   |   Arrows: move (Shift = 5 px)";
+            int hw = font.width(hint1);
+            int hy = sh - 48;
+            roundRect(g, (sw - hw) / 2 - 8, hy - 6, hw + 16, 16, 5, 0xE0121218);
+            g.text(font, hint1, (sw - hw) / 2, hy - 2, WHITE, false);
+            button(g, font, resetBtn, sw / 2 - 90, sh - 28, 84, 16, "Reset All", mouseX, mouseY);
+            button(g, font, doneBtn, sw / 2 + 6, sh - 28, 84, 16, "Done", mouseX, mouseY);
+
+            // Мышь: перетаскивание (опрос состояния кнопок, как в остальных меню)
+            boolean down = isLeftDown(mc);
+            if (down && !leftWasDown) {
+                if (hit(resetBtn, mouseX, mouseY)) {
+                    resetHudOffsets();
+                } else if (hit(doneBtn, mouseX, mouseY)) {
+                    closeEditorNextTick = true;
+                } else {
+                    dragId = pick(mouseX, mouseY, sw, sh);
+                    if (dragId != null) selId = dragId;
+                    lastMx = mouseX;
+                    lastMy = mouseY;
+                }
+            }
+            if (down && dragId != null) {
+                int dx = mouseX - lastMx;
+                int dy = mouseY - lastMy;
+                if (dx != 0 || dy != 0) {
+                    moveBy(dragId, dx, dy, sw, sh);
+                    lastMx = mouseX;
+                    lastMy = mouseY;
+                }
+            }
+            if (!down && leftWasDown && dragId != null) {
+                dragId = null;
+                saveOffsets();
+            }
+            leftWasDown = down;
+
+            boolean rdown = isRightDown(mc);
+            if (rdown && !rightWasDown) {
+                String id = pick(mouseX, mouseY, sw, sh);
+                if (id != null) {
+                    int[] o = off(id);
+                    o[0] = 0;
+                    o[1] = 0;
+                    saveOffsets();
+                    selId = id;
+                }
+            }
+            rightWasDown = rdown;
+
+            // Клавиатура: Tab выбирает панель, стрелки двигают
+            if (edge(mc, 258)) {
+                int idx = 0;
+                for (int i = 0; i < IDS.length; i++) {
+                    if (IDS[i].equals(selId)) idx = i;
+                }
+                selId = IDS[(idx + 1) % IDS.length];
+            }
+            int step = (rawKeyDown(mc, 340) || rawKeyDown(mc, 344)) ? 5 : 1;
+            int ddx = 0;
+            int ddy = 0;
+            if (repeat(mc, 263)) ddx -= step;
+            if (repeat(mc, 262)) ddx += step;
+            if (repeat(mc, 265)) ddy -= step;
+            if (repeat(mc, 264)) ddy += step;
+            if ((ddx != 0 || ddy != 0) && dragId == null) {
+                moveBy(selId, ddx, ddy, sw, sh);
+                saveOffsets();
+            }
+        }
+
+        @Override
+        public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+            clickEvents++;
+            return super.mouseClicked(event, doubleClick);
         }
     }
 
