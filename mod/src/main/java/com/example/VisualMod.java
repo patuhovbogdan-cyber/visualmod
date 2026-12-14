@@ -2855,7 +2855,7 @@ public class VisualMod implements ClientModInitializer {
             case "armor":
                 return new int[] {sw - 6 - 116 + o[0], sh - 6 - 64 + o[1], 116, 64};
             case "target":
-                return new int[] {sw / 2 + 18 + o[0], return new int[] {sw / 2 + 18 + o[0], sh / 2 + 18 + o[1], 150, 44};
+                return new int[] {sw / 2 + 18 + o[0], sh / 2 + 18 + o[1], 150, 44};
             case "potions": {
                 int[] b = potionsBase(130, 70, sw, sh);
                 return new int[] {b[0] + o[0], b[1] + o[1], 130, 70};
