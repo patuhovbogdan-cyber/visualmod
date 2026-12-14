@@ -292,7 +292,11 @@ public class VisualMod implements ClientModInitializer {
         loadOffsets();
         loadSettings();
         loadBinds();
-
+        if (!binds.containsKey("_swapAlt")) {
+            binds.put("_swapAlt", 1);
+            binds.put("swap", 342); // 342 = левый Alt
+            saveBinds();
+        }
         KeyMapping.Category category =
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("visualmod", "main"));
 
