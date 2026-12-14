@@ -1317,7 +1317,7 @@ public class VisualMod implements ClientModInitializer {
         if (showCompass) drawCompass(g, mc, p);
         if (showModules) drawModules(g, mc);
         if (showArmor) drawArmor(g, mc, p);
-        if (showTargetHud) drawTarget(g, mc);
+        if (showTargetHud) drawTargetNurs(g, mc);
         if (showPotions) drawPotions(g, mc, p);
         if (keystrokes) drawKeystrokes(g, mc);
     }
@@ -1587,7 +1587,138 @@ public class VisualMod implements ClientModInitializer {
             extraAlpha = 1.0;
         }
     }
+    // ------------------------------------------------------------------ Target HUD (стиль Nursultan)
 
+    private static Method faceMethod = null;
+    private static boolean faceLooked = false;
+
+    private static void lookFace() {
+        faceLooked = true;
+        String[] classes = {
+            "net.minecraft.client.gui.PlayerFaceRenderer",
+            "net.minecraft.client.gui.PlayerFaceExtractor",
+            "net.minecraft.client.renderer.PlayerFaceRenderer"
+        };
+        for (String cn : classes) {
+            try {
+                Class<?> c = Class.forName(cn);
+                for (Method m : c.getMethods()) {
+                    Class<?>[] pt = m.getParameterTypes();
+                    if (!Modifier.isStatic(m.getModifiers())) continue;
+                    if (pt.length != 5 && pt.length != 6) continue;
+                    if (!pt[0].isAssignableFrom(GuiGraphicsExtractor.class)) continue;
+                    if (!pt[1].getSimpleName().equals("PlayerSkin")) continue;
+                    if (pt[2] != int.class || pt[3] != int.class || pt[4] != int.class) continue;
+                    if (pt.length == 6 && pt[5] != int.class) continue;
+                    faceMethod = m;
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** Рисует голову игрока. Если не получилось (моб или другая версия игры), вернёт false. */
+    private static boolean drawFace(GuiGraphicsExtractor g, LivingEntity e, int x, int y, int size) {
+        if (!faceLooked) lookFace();
+        if (faceMethod == null) return false;
+        try {
+            Object skin = call0(e, "getSkin");
+            if (skin == null) return false;
+            if (faceMethod.getParameterCount() == 6) {
+                faceMethod.invoke(null, g, skin, x, y, size, 0xFFFFFFFF);
+            } else {
+                faceMethod.invoke(null, g, skin, x, y, size);
+            }
+            return true;
+        } catch (Throwable t) {
+            faceMethod = null;
+            return false;
+        }
+    }
+
+    private static void drawTargetNurs(GuiGraphicsExtractor g, Minecraft mc) {
+        long since = System.currentTimeMillis() - targetSeenAt;
+        boolean show = targetEntity != null && targetEntity.isAlive() && since < S("target.hold") * 1000L;
+        targetAlpha += ((show ? 1.0 : 0.0) - targetAlpha) * 0.2;
+        if (targetAlpha < 0.03 || targetEntity == null) return;
+
+        LivingEntity e = targetEntity;
+        Font font = mc.font;
+
+        double max = Math.max(1.0, e.getMaxHealth());
+        double hp = Math.max(0.0, e.getHealth());
+        if (shownFor != e) {
+            shownFor = e;
+            shownHealth = hp;
+        }
+        shownHealth += (hp - shownHealth) * 0.12;
+        double realFrac = Math.max(0.0, Math.min(1.0, hp / max));
+        double trailFrac = Math.max(realFrac, Math.min(1.0, shownHealth / max));
+
+        String name = e.getName().getString();
+        String hpText = String.format(Locale.ROOT, "HP: %.1f", hp);
+        String pct = (int) Math.round(realFrac * 100.0) + "%";
+        int hpColor = realFrac > 0.5 ? GREEN : (realFrac > 0.25 ? YELLOW : RED);
+
+        int w = Math.max(150, 46 + Math.max(font.width(name), font.width(hpText) + 10 + font.width(pct)) + 10);
+        int h = 44;
+        int[] o = off("target");
+        int x = mc.getWindow().getGuiScaledWidth() / 2 + 18 + o[0];
+        int y = mc.getWindow().getGuiScaledHeight() / 2 + 18 + o[1];
+
+        extraAlpha = targetAlpha;
+        try {
+            int accent = pulse(0);
+
+            // панель с обводкой цвета темы
+            roundRect(g, x - 1, y - 1, w + 2, h + 2, 7, a((0x66 << 24) | (accent & 0xFFFFFF)));
+            roundRect(g, x, y, w, h, 6, a(panelBg()));
+
+            // голова игрока (у мобов буква)
+            int hs = 32;
+            int hx = x + 6;
+            int hy = y + 6;
+            roundRect(g, hx - 1, hy - 1, hs + 2, hs + 2, 4, a((0xAA << 24) | (accent & 0xFFFFFF)));
+            boolean face = drawFace(g, e, hx, hy, hs);
+            if (face) {
+                int fade = (int) ((1.0 - targetAlpha) * 255.0);
+                if (fade > 4) {
+                    g.fill(hx, hy, hx + hs, hy + hs, (fade << 24) | 0x121218);
+                }
+            } else {
+                roundRect(g, hx, hy, hs, hs, 4, a(0xFF1E1D27));
+                String letter = name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT);
+                g.text(font, letter, hx + (hs - font.width(letter)) / 2, hy + (hs - 9) / 2, a(accent), true);
+            }
+
+            // имя, здоровье, процент
+            int tx = x + 46;
+            g.text(font, name, tx, y + 7, a(WHITE), true);
+            g.text(font, hpText, tx, y + 19, a(GRAY), true);
+            g.text(font, pct, x + w - 8 - font.width(pct), y + 19, a(hpColor), true);
+
+            // полоска здоровья: красный хвост урона и градиент темы
+            int bx = tx;
+            int bw = w - 46 - 8;
+            int bh = 6;
+            int by = y + 31;
+            roundRect(g, bx, by, bw, bh, 3, a(0x44FFFFFF));
+            int trailW = (int) (bw * trailFrac);
+            int fillW = (int) (bw * realFrac);
+            if (realFrac > 0.0 && fillW < 2) fillW = 2;
+            if (trailW > fillW) {
+                g.fill(bx + fillW, by, bx + trailW, by + bh, a(0xAAF87171));
+            }
+            for (int i = 0; i < fillW; i++) {
+                double t = bw <= 1 ? 0.0 : (double) i / (bw - 1);
+                int inset = (i == 0 || (fillW >= bw && i == fillW - 1)) ? 1 : 0;
+                g.fill(bx + i, by + inset, bx + i + 1, by + bh - inset, a(lerpArgb(accA(), accB(), t)));
+            }
+        } finally {
+            extraAlpha = 1.0;
+        }
+    }
     private static void drawCompass(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
         Font font = mc.font;
         int[] o = off("compass");
@@ -2724,7 +2855,7 @@ public class VisualMod implements ClientModInitializer {
             case "armor":
                 return new int[] {sw - 6 - 116 + o[0], sh - 6 - 64 + o[1], 116, 64};
             case "target":
-                return new int[] {sw / 2 + 18 + o[0], sh / 2 + 18 + o[1], 120, 38};
+                return new int[] {sw / 2 + 18 + o[0], return new int[] {sw / 2 + 18 + o[0], sh / 2 + 18 + o[1], 150, 44};
             case "potions": {
                 int[] b = potionsBase(130, 70, sw, sh);
                 return new int[] {b[0] + o[0], b[1] + o[1], 130, 70};
