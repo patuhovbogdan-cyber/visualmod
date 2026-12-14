@@ -148,9 +148,10 @@ public class VisualMod implements ClientModInitializer {
         reg("zoom", Setting.slider("zoom.fov", "Zoom FOV", 10, 70, 30, ""));
 
         reg("hitbox", Setting.slider("hitbox.range", "Range", 3, 12, 6, " m"));
-        reg("hitbox", Setting.choice("hitbox.style", "Style", new String[] {"Filled", "Outline", "Corners"}, 0));
+        reg("hitbox", Setting.choice("hitbox.style", "Style", reg("hitbox", Setting.choice("hitbox.style", "Style", new String[] {"Animated", "Wireframe", "Corners"}, 0));
         reg("hitbox", Setting.choice("hitbox.color", "Color", new String[] {"Theme", "Red", "Green", "White"}, 0));
-
+        reg("hitbox", Setting.toggle("hitbox.3d", "3D Box", true));
+        reg("hitbox", Setting.slider("hitbox.anim", "Animation", 0, 5, 2, "x"));
         reg("perf", Setting.slider("perf.render", "Render Distance", 4, 16, 6, " chunks"));
         reg("perf", Setting.slider("perf.sim", "Simulation Distance", 4, 12, 5, " chunks"));
         reg("perf", Setting.toggle("perf.fps", "Unlimited FPS", true));
@@ -1312,7 +1313,11 @@ public class VisualMod implements ClientModInitializer {
         hudAlpha += ((hud ? 1.0 : 0.0) - hudAlpha) * 0.18;
         if (hudAlpha < 0.03) return;
 
-        drawTargetBox(g, mc, p, tickCounter);
+                if (S("hitbox.3d") == 1) {
+            drawTargetBox3D(g, mc, p, tickCounter);
+        } else {
+            drawTargetBox(g, mc, p, tickCounter);
+        }
         if (showPills) drawPills(g, mc, p);
         if (showCompass) drawCompass(g, mc, p);
         if (showModules) drawModules(g, mc);
@@ -1450,7 +1455,141 @@ public class VisualMod implements ClientModInitializer {
             extraAlpha = 1.0;
         }
     }
+    // ------------------------------------------------------------------ 3D-рамка цели (анимированный каркас)
 
+    private static final int[][] BOX_EDGES = {
+        {0, 1}, {2, 3}, {4, 5}, {6, 7},
+        {0, 2}, {1, 3}, {4, 6}, {5, 7},
+        {0, 4}, {1, 5}, {2, 6}, {3, 7}
+    };
+
+    /** Точка мира в координаты экрана, null если она позади камеры. */
+    private static float[] project(Matrix4f mvp, Vec3 camPos, double x, double y, double z, int sw, int sh) {
+        Vector4f v = new Vector4f((float) (x - camPos.x), (float) (y - camPos.y), (float) (z - camPos.z), 1.0f);
+        v.mul(mvp);
+        if (v.w <= 0.001f) return null;
+        float nx = v.x / v.w;
+        float ny = v.y / v.w;
+        return new float[] {(nx * 0.5f + 0.5f) * sw, (-ny * 0.5f + 0.5f) * sh};
+    }
+
+    /** Линия на экране. По ней бежит градиент темы (solid = 0) или один цвет (solid != 0). */
+    private static void drawLine(GuiGraphicsExtractor g, float x0, float y0, float x1, float y1,
+                                 int th, double phase, int alpha, int solid) {
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        int steps = (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)));
+        if (steps <= 0 || steps > 1500) return;
+        int stride = steps > 600 ? 3 : (steps > 250 ? 2 : 1);
+        int size = Math.max(th, stride);
+        int half = size / 2;
+        for (int i = 0; i <= steps; i += stride) {
+            float t = (float) i / steps;
+            int px = Math.round(x0 + dx * t);
+            int py = Math.round(y0 + dy * t);
+            int rgb;
+            if (solid != 0) {
+                rgb = solid & 0xFFFFFF;
+            } else {
+                double f = (t + phase) % 1.0;
+                if (f < 0) f += 1.0;
+                double tri = f < 0.5 ? f * 2.0 : (1.0 - f) * 2.0;
+                rgb = lerpArgb(accA(), accB(), tri) & 0xFFFFFF;
+            }
+            g.fill(px - half, py - half, px - half + size, py - half + size, a((alpha << 24) | rgb));
+        }
+    }
+
+    private static void drawTargetBox3D(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p, DeltaTracker tickCounter) {
+        boolean showBox = hitboxCustomizer && nearbyTarget != null && nearbyTarget.isAlive()
+            && p.distanceTo(nearbyTarget) <= S("hitbox.range");
+        boxAlpha += ((showBox ? 1.0 : 0.0) - boxAlpha) * 0.2;
+        if (boxAlpha < 0.03 || nearbyTarget == null) return;
+
+        float partial = tickCounter.getGameTimeDeltaPartialTick(true);
+        double ex = nearbyTarget.xo + (nearbyTarget.getX() - nearbyTarget.xo) * partial;
+        double ey = nearbyTarget.yo + (nearbyTarget.getY() - nearbyTarget.yo) * partial;
+        double ez = nearbyTarget.zo + (nearbyTarget.getZ() - nearbyTarget.zo) * partial;
+
+        // рамка плавно «вдыхается» при появлении
+        double grow = 0.82 + 0.18 * boxAlpha;
+        double hw = (nearbyTarget.getBbWidth() * 0.5 + 0.1) * grow;
+        double fullH = nearbyTarget.getBbHeight() + 0.1;
+        double halfH = fullH / 2.0 * grow;
+        double cyc = ey + fullH / 2.0;
+
+        Camera cam = mc.gameRenderer.mainCamera();
+        Vec3 camPos = cam.position();
+        int sw = mc.getWindow().getGuiScaledWidth();
+        int sh = mc.getWindow().getGuiScaledHeight();
+
+        double fovRad = Math.toRadians(mc.options.fov().get());
+        double aspect = (double) sw / Math.max(1, sh);
+        Matrix4f mvp = new Matrix4f()
+            .perspective((float) fovRad, (float) aspect, 0.05f, 1000.0f)
+            .rotateX((float) Math.toRadians(cam.xRot()))
+            .rotateY((float) Math.toRadians(cam.yRot() + 180.0f));
+
+        float[][] pts = new float[8][];
+        for (int i = 0; i < 8; i++) {
+            double wx = ex + ((i & 1) != 0 ? hw : -hw);
+            double wy = cyc + ((i & 2) != 0 ? halfH : -halfH);
+            double wz = ez + ((i & 4) != 0 ? hw : -hw);
+            pts[i] = project(mvp, camPos, wx, wy, wz, sw, sh);
+        }
+
+        int style = S("hitbox.style");
+        int solid = S("hitbox.color") == 0 ? 0 : hitColor();
+        double time = System.currentTimeMillis() / 1000.0 * (S("hitbox.anim") * 0.4);
+
+        extraAlpha = boxAlpha;
+        try {
+            for (int k = 0; k < BOX_EDGES.length; k++) {
+                float[] pa = pts[BOX_EDGES[k][0]];
+                float[] pb = pts[BOX_EDGES[k][1]];
+                if (pa == null || pb == null) continue;
+                double phase = time * 0.5 + k * 0.07;
+                if (style == 2) {
+                    drawLine(g, pa[0], pa[1], pa[0] + (pb[0] - pa[0]) * 0.28f, pa[1] + (pb[1] - pa[1]) * 0.28f,
+                        2, phase, 0xE8, solid);
+                    drawLine(g, pb[0], pb[1], pb[0] + (pa[0] - pb[0]) * 0.28f, pb[1] + (pa[1] - pb[1]) * 0.28f,
+                        2, phase, 0xE8, solid);
+                } else {
+                    drawLine(g, pa[0], pa[1], pb[0], pb[1], 2, phase, 0xE0, solid);
+                }
+            }
+
+            if (style == 0) {
+                // два светящихся кольца ездят вверх и вниз по боксу
+                double f = 0.5 + 0.5 * Math.sin(time * 1.8);
+                double[][] corn = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+                for (int ring = 0; ring < 2; ring++) {
+                    double ff = ring == 0 ? f : 1.0 - f;
+                    double wy = cyc - halfH + 2.0 * halfH * ff;
+                    float[][] rp = new float[4][];
+                    for (int c = 0; c < 4; c++) {
+                        rp[c] = project(mvp, camPos, ex + corn[c][0] * hw, wy, ez + corn[c][1] * hw, sw, sh);
+                    }
+                    for (int c = 0; c < 4; c++) {
+                        float[] pa = rp[c];
+                        float[] pb = rp[(c + 1) % 4];
+                        if (pa == null || pb == null) continue;
+                        drawLine(g, pa[0], pa[1], pb[0], pb[1], 1, time + ring * 0.5, 0x90, solid);
+                    }
+                }
+                // яркие точки в вершинах
+                for (int i = 0; i < 8; i++) {
+                    float[] cp = pts[i];
+                    if (cp == null) continue;
+                    int dx = Math.round(cp[0]);
+                    int dy = Math.round(cp[1]);
+                    g.fill(dx - 2, dy - 2, dx + 2, dy + 2, a(0xFFFFFFFF));
+                }
+            }
+        } finally {
+            extraAlpha = 1.0;
+        }
+    }
     private static void drawPills(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
         Font font = mc.font;
         int fps = mc.getFps();
