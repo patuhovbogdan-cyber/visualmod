@@ -148,7 +148,7 @@ public class VisualMod implements ClientModInitializer {
         reg("zoom", Setting.slider("zoom.fov", "Zoom FOV", 10, 70, 30, ""));
 
         reg("hitbox", Setting.slider("hitbox.range", "Range", 3, 12, 6, " m"));
-        reg("hitbox", Setting.choice("hitbox.style", "Style", reg("hitbox", Setting.choice("hitbox.style", "Style", new String[] {"Animated", "Wireframe", "Corners"}, 0));
+        reg("hitbox", Setting.choice("hitbox.style", "Style", new String[] {"Animated", "Wireframe", "Corners"}, 0));
         reg("hitbox", Setting.choice("hitbox.color", "Color", new String[] {"Theme", "Red", "Green", "White"}, 0));
         reg("hitbox", Setting.toggle("hitbox.3d", "3D Box", true));
         reg("hitbox", Setting.slider("hitbox.anim", "Animation", 0, 5, 2, "x"));
