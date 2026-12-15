@@ -148,10 +148,11 @@ public class VisualMod implements ClientModInitializer {
         reg("zoom", Setting.slider("zoom.fov", "Zoom FOV", 10, 70, 30, ""));
 
         reg("hitbox", Setting.slider("hitbox.range", "Range", 3, 12, 6, " m"));
-        reg("hitbox", Setting.choice("hitbox.style", "Style", new String[] {"Animated", "Wireframe", "Corners"}, 0));
+        reg("hitbox", Setting.choice("hitbox.style", "Style", new String[] {"Animated", "Wireframe", "Corners", "Marker"}, 0));
         reg("hitbox", Setting.choice("hitbox.color", "Color", new String[] {"Theme", "Red", "Green", "White"}, 0));
         reg("hitbox", Setting.toggle("hitbox.3d", "3D Box", true));
         reg("hitbox", Setting.slider("hitbox.anim", "Animation", 0, 5, 2, "x"));
+        reg("hitbox", Setting.toggle("hitbox.spin", "Marker Spin", false));
         reg("perf", Setting.slider("perf.render", "Render Distance", 4, 16, 6, " chunks"));
         reg("perf", Setting.slider("perf.sim", "Simulation Distance", 4, 12, 5, " chunks"));
         reg("perf", Setting.toggle("perf.fps", "Unlimited FPS", true));
@@ -1529,7 +1530,10 @@ public class VisualMod implements ClientModInitializer {
             .perspective((float) fovRad, (float) aspect, 0.05f, 1000.0f)
             .rotateX((float) Math.toRadians(cam.xRot()))
             .rotateY((float) Math.toRadians(cam.yRot() + 180.0f));
-
+        if (S("hitbox.style") == 3) {
+            drawTargetMarker(g, mc, ex, ey, ez, fullH, mvp, camPos, sw, sh);
+            return;
+        }    
         float[][] pts = new float[8][];
         for (int i = 0; i < 8; i++) {
             double wx = ex + ((i & 1) != 0 ? hw : -hw);
@@ -1586,6 +1590,70 @@ public class VisualMod implements ClientModInitializer {
                     g.fill(dx - 2, dy - 2, dx + 2, dy + 2, a(0xFFFFFFFF));
                 }
             }
+        } finally {
+            extraAlpha = 1.0;
+        }
+    // ------------------------------------------------------------------ маркер цели (ромб с шевронами)
+
+    private static final String MARKER_TEXT = "FT"; // буквы в центре маркера, поменяй на свои
+
+    private static float[] rotPt(float lx, float ly, float cs, float sn, float cx, float cy) {
+        return new float[] {cx + lx * cs - ly * sn, cy + lx * sn + ly * cs};
+    }
+
+    private static void drawTargetMarker(GuiGraphicsExtractor g, Minecraft mc, double ex, double ey, double ez,
+                                         double fullH, Matrix4f mvp, Vec3 camPos, int sw, int sh) {
+        float[] c = project(mvp, camPos, ex, ey + fullH * 0.55, ez, sw, sh);
+        float[] top = project(mvp, camPos, ex, ey + fullH, ez, sw, sh);
+        float[] bot = project(mvp, camPos, ex, ey, ez, sw, sh);
+        if (c == null || top == null || bot == null) return;
+
+        float projH = Math.abs(bot[1] - top[1]);
+        float scale = (float) (0.75 + 0.25 * boxAlpha);
+        float r = Math.max(12f, Math.min(54f, projH * 0.26f)) * scale;
+
+        double speed = S("hitbox.anim") * 0.4;
+        double time = System.currentTimeMillis() / 1000.0;
+        float ang = S("hitbox.spin") == 1 ? (float) (time * speed * 0.6) : 0f;
+        float cs = (float) Math.cos(ang);
+        float sn = (float) Math.sin(ang);
+        float cx = c[0];
+        float cy = c[1];
+        float breathe = (float) (0.5 + 0.5 * Math.sin(time * (1.5 + speed)));
+        float gap = r * (0.16f + 0.24f * breathe);
+        float arm = r * 0.40f;
+
+        boolean themed = S("hitbox.color") == 0;
+        int chevCol = (themed ? pulse(0) : hitColor()) & 0xFFFFFF;
+        int diaCol = themed ? 0xFFFFFF : chevCol;
+
+        extraAlpha = boxAlpha;
+        try {
+            // ромб
+            float[][] dv = {{0f, -r}, {r, 0f}, {0f, r}, {-r, 0f}};
+            for (int i = 0; i < 4; i++) {
+                float[] pa = rotPt(dv[i][0], dv[i][1], cs, sn, cx, cy);
+                float[] pb = rotPt(dv[(i + 1) % 4][0], dv[(i + 1) % 4][1], cs, sn, cx, cy);
+                drawLine(g, pa[0], pa[1], pb[0], pb[1], 2, 0.0, 0xE6, diaCol);
+            }
+
+            // четыре шеврона, острие смотрит в центр
+            float[][] dirs = {{0f, -1f}, {1f, 0f}, {0f, 1f}, {-1f, 0f}};
+            for (int i = 0; i < 4; i++) {
+                float ux = dirs[i][0];
+                float uy = dirs[i][1];
+                float px = -uy;
+                float py = ux;
+                float tx = ux * (r + gap);
+                float ty = uy * (r + gap);
+                float[] tip = rotPt(tx, ty, cs, sn, cx, cy);
+                float[] a1 = rotPt(tx + ux * arm + px * arm, ty + uy * arm + py * arm, cs, sn, cx, cy);
+                float[] a2 = rotPt(tx + ux * arm - px * arm, ty + uy * arm - py * arm, cs, sn, cx, cy);
+                drawLine(g, tip[0], tip[1], a1[0], a1[1], 2, 0.0, 0xF0, chevCol);
+                drawLine(g, tip[0], tip[1], a2[0], a2[1], 2, 0.0, 0xF0, chevCol);
+            }
+
+            
         } finally {
             extraAlpha = 1.0;
         }
