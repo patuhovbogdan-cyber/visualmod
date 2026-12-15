@@ -73,7 +73,7 @@ public class VisualMod implements ClientModInitializer {
     private static final int YELLOW = 0xFFFACC15;
     private static final int RED = 0xFFF87171;
 
-    private static final int MOUSE_M3 = 1000; // псевдо-код колёсика мыши в биндах
+    private static final int MOUSE_M3 = 1000; // псевдо-код колёсика мыши в биндах     private static final String MARKER_TEXT = "FT"; // буквы в центре маркера, поменяй на свои
 
     private static final String[] PALETTE_NAMES = {"Violet", "Sunset", "Ocean", "Forest", "Crimson", "Mono"};
     private static final int[][] PALETTES = {
@@ -1595,7 +1595,7 @@ public class VisualMod implements ClientModInitializer {
         }
     // ------------------------------------------------------------------ маркер цели (ромб с шевронами)
 
-    private static final String MARKER_TEXT = "FT"; // буквы в центре маркера, поменяй на свои
+    
 
     private static float[] rotPt(float lx, float ly, float cs, float sn, float cx, float cy) {
         return new float[] {cx + lx * cs - ly * sn, cy + lx * sn + ly * cs};
