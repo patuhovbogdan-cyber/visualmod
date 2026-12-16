@@ -1595,7 +1595,7 @@ public class VisualMod implements ClientModInitializer {
         }
     // ------------------------------------------------------------------ маркер цели (ромб с шевронами)
 
-    
+        }
 
     private static float[] rotPt(float lx, float ly, float cs, float sn, float cx, float cy) {
         return new float[] {cx + lx * cs - ly * sn, cy + lx * sn + ly * cs};
