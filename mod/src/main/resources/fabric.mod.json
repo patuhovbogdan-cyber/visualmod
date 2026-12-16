@@ -8,7 +8,9 @@
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
-    "client": ["com.example.visualmod.VisualMod"]
+    "client": [
+      "com.example.VisualMod"
+    ]
   },
   "depends": {
     "fabricloader": ">=0.19.5",
