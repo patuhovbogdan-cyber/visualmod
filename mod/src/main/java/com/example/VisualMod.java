@@ -57,6 +57,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -255,9 +256,12 @@ public class VisualMod implements ClientModInitializer {
     private static long lastPearlMsg = 0L;
     private static boolean pearlRequest = false;
 
-    // TriggerBot
+    // TriggerBot (SpookyTime 26.3)
     private static int triggerRestoreSlot = -1;
     private static int triggerRestoreTicks = 0;
+    private static long lastTriggerAttackMs = 0L;
+    private static int triggerJitterMs = 42;
+    private static final ThreadLocalRandom RNG = ThreadLocalRandom.current();
 
     // Бинды
     private static final Map<String, Integer> binds = new LinkedHashMap<>();
@@ -722,11 +726,9 @@ public class VisualMod implements ClientModInitializer {
         if (p == null || mc.gameMode == null) return;
 
         ItemStack off = p.getOffhandItem();
-        // В левой руке тотем: несём сферу. Иначе несём тотем.
         boolean wantTotem = !isTotem(off);
         int slot = findSwapSlot(p, wantTotem);
         if (slot < 0 && wantTotem && !isSphere(off)) {
-            // Тотема нет, а в руке ни тотем, ни сфера: пробуем принести сферу
             wantTotem = false;
             slot = findSwapSlot(p, false);
         }
@@ -768,6 +770,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void setSelectedSlot(LocalPlayer p, int slot) {
+        if (slot < 0 || slot > 8) return;
         Object inv = p.getInventory();
         try {
             inv.getClass().getMethod("setSelectedSlot", int.class).invoke(inv, slot);
@@ -781,13 +784,13 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void handlePearl(Minecraft mc, LocalPlayer player, boolean pressed) {
-        // Возврат на прежний предмет через несколько тиков
         if (pearlPhase == 1) {
             pearlWait--;
             if (pearlWait <= 0) {
                 if (S("pearl.back") == 1 && pearlRestoreSlot >= 0) {
                     setSelectedSlot(player, pearlRestoreSlot);
                 }
+                pearlRestoreSlot = -1;
                 pearlPhase = 0;
             }
             return;
@@ -820,7 +823,7 @@ public class VisualMod implements ClientModInitializer {
 
         if (current != slot && current >= 0 && S("pearl.back") == 1) {
             pearlRestoreSlot = current;
-            pearlWait = S("pearl.delay");
+            pearlWait = Math.max(1, S("pearl.delay"));
             pearlPhase = 1;
         }
     }
@@ -832,6 +835,7 @@ public class VisualMod implements ClientModInitializer {
     private static void toggleClickPearl() {
         clickPearl = !clickPearl;
         pearlPhase = 0;
+        pearlRestoreSlot = -1;
         if (clickPearl) {
             notifyPlayer("Click Pearl -> ON (Middle Mouse or a key bound in Binds menu)");
         } else {
@@ -839,17 +843,32 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ TriggerBot
+    // ------------------------------------------------------------------ TriggerBot (SpookyTime 26.3)
 
     private static void toggleTriggerBot() {
         triggerBot = !triggerBot;
+        if (!triggerBot) {
+            restoreTriggerSlot(Minecraft.getInstance().player, true);
+        }
         notifyPlayer("TriggerBot -> " + onOff(triggerBot));
+    }
+
+    private static void restoreTriggerSlot(LocalPlayer player, boolean force) {
+        if (triggerRestoreSlot < 0) return;
+        if (force || triggerRestoreTicks <= 0) {
+            if (player != null) {
+                setSelectedSlot(player, triggerRestoreSlot);
+            }
+            triggerRestoreSlot = -1;
+            triggerRestoreTicks = 0;
+        }
     }
 
     private static boolean isValidTriggerTarget(LocalPlayer player, Entity e) {
         if (!(e instanceof LivingEntity living)) return false;
-        if (living == player || !living.isAlive() || living.isSpectator()) return false;
+        if (living == player || !living.isAlive() || living.isRemoved() || living.isSpectator()) return false;
         if (living.isInvisibleTo(player)) return false;
+        if (living instanceof Player pl && (pl.isCreative() || pl.isSpectator())) return false;
 
         int mode = S("trigger.targets"); // 0 = Players, 1 = Players + Mobs, 2 = All Living
         if (mode == 0) return living instanceof Player;
@@ -860,8 +879,9 @@ public class VisualMod implements ClientModInitializer {
     private static LivingEntity findTriggerTarget(Minecraft mc, LocalPlayer player, double range) {
         Vec3 eyePos = player.getEyePosition(1.0F);
         Vec3 lookVec = player.getLookAngle();
-        Vec3 endPos = eyePos.add(lookVec.scale(range));
-        AABB searchBox = player.getBoundingBox().expandTowards(lookVec.scale(range)).inflate(1.0D);
+        double maxDist = Math.min(range, 4.5D); // защита от лишнего рича на сервере
+        Vec3 endPos = eyePos.add(lookVec.scale(maxDist));
+        AABB searchBox = player.getBoundingBox().expandTowards(lookVec.scale(maxDist)).inflate(0.85D);
 
         EntityHitResult hit = ProjectileUtil.getEntityHitResult(
             player,
@@ -869,25 +889,30 @@ public class VisualMod implements ClientModInitializer {
             endPos,
             searchBox,
             entity -> isValidTriggerTarget(player, entity),
-            range * range
+            maxDist * maxDist
         );
         if (hit != null && hit.getEntity() instanceof LivingEntity living) {
+            double entityDistSq = eyePos.distanceToSqr(hit.getLocation());
+            if (entityDistSq > maxDist * maxDist) return null;
             if (mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK) {
                 double blockDistSq = eyePos.distanceToSqr(mc.hitResult.getLocation());
-                double entityDistSq = eyePos.distanceToSqr(hit.getLocation());
-                if (blockDistSq < entityDistSq) return null;
+                if (blockDistSq + 0.05D < entityDistSq) return null;
             }
             return living;
         }
         return null;
     }
 
+    private static boolean isSpaceHeld(Minecraft mc) {
+        return rawKeyDown(mc, 32) || mc.options.keyJump.isDown();
+    }
+
     private static boolean canCritNow(Minecraft mc, LocalPlayer player) {
+        if (S("trigger.space") == 1 && !isSpaceHeld(mc)) return false;
         if (S("trigger.crits") == 0) return true;
-        if (S("trigger.space") == 1 && !mc.options.keyJump.isDown()) return true;
 
         return !player.onGround()
-            && player.fallDistance > 0.0F
+            && player.fallDistance > 0.04F
             && !player.onClimbable()
             && !player.isInWater()
             && !player.isInLava()
@@ -930,15 +955,19 @@ public class VisualMod implements ClientModInitializer {
     private static void handleTriggerBot(Minecraft mc, LocalPlayer player) {
         if (triggerRestoreTicks > 0) {
             triggerRestoreTicks--;
-            if (triggerRestoreTicks == 0 && triggerRestoreSlot >= 0) {
-                setSelectedSlot(player, triggerRestoreSlot);
-                triggerRestoreSlot = -1;
+            if (triggerRestoreTicks == 0) {
+                restoreTriggerSlot(player, true);
             }
         }
 
         if (!triggerBot || mc.gameMode == null || getCurrentScreen(mc) != null) return;
         if (S("trigger.using") == 1 && player.isUsingItem()) return;
-        if (player.getAttackStrengthScale(0.5F) < 0.92F) return;
+        if (S("trigger.space") == 1 && !isSpaceHeld(mc)) return;
+
+        // Чуть более естественный заряд удара + случайный микро-джиттер под SpookyTime
+        if (player.getAttackStrengthScale(0.5F) < 0.94F) return;
+        long now = System.currentTimeMillis();
+        if (now - lastTriggerAttackMs < triggerJitterMs) return;
 
         if (S("trigger.weapon") == 1) {
             ItemStack main = player.getMainHandItem();
@@ -955,11 +984,11 @@ public class VisualMod implements ClientModInitializer {
         if (S("trigger.shield") == 1 && target.isBlocking()) {
             int axeSlot = findHotbarAxe(player);
             int curSlot = getSelectedSlot(player);
-            if (axeSlot >= 0 && curSlot >= 0 && axeSlot != curSlot) {
+            if (axeSlot >= 0 && curSlot >= 0 && axeSlot != curSlot && triggerRestoreSlot < 0) {
                 triggerRestoreSlot = curSlot;
                 triggerRestoreTicks = 2;
                 setSelectedSlot(player, axeSlot);
-                breakingShield = true;
+                return; // ждём 1 тик применения слота на клиенте перед ударом топором
             } else if (player.getMainHandItem().is(ItemTags.AXES)) {
                 breakingShield = true;
             }
@@ -973,6 +1002,8 @@ public class VisualMod implements ClientModInitializer {
 
         mc.gameMode.attack(player, target);
         swingHand(player, InteractionHand.MAIN_HAND);
+        lastTriggerAttackMs = now;
+        triggerJitterMs = RNG.nextInt(25, 75);
     }
 
     // ------------------------------------------------------------------ Render Tweaks
@@ -1091,10 +1122,6 @@ public class VisualMod implements ClientModInitializer {
         return null;
     }
 
-    /**
-     * Меняет одну настройку игры через рефлексию (названия типов не важны).
-     * wanted: Integer / Double / Boolean либо null для перечислений, enumNames: подходящие имена значений.
-     */
     private static void setOption(Minecraft mc, String name, Object wanted, String... enumNames) {
         try {
             Object opt = optionInstance(mc, name);
@@ -1344,6 +1371,7 @@ public class VisualMod implements ClientModInitializer {
         renderTweaks = false;
         worldTweaks = false;
         triggerBot = false;
+        restoreTriggerSlot(mc.player, true);
         applyZoom(mc);
         applyFullbright(mc);
         if (performanceBoost) {
@@ -1410,12 +1438,13 @@ public class VisualMod implements ClientModInitializer {
         applyZoom(mc);
 
         LocalPlayer player = mc.player;
-        if (player == null) return;
+        if (player == null) {
+            restoreTriggerSlot(null, true);
+            return;
+        }
 
-        // Бинды из меню Binds
         pollBinds(mc);
 
-        // Click Pearl: бинд, назначенная клавиша из «Управления» или колёсико мыши
         boolean fromBind = pearlRequest;
         pearlRequest = false;
         boolean pearlPressed = false;
@@ -1501,7 +1530,6 @@ public class VisualMod implements ClientModInitializer {
         return offsets.computeIfAbsent(id, k -> new int[] {0, 0});
     }
 
-    /** Запоминает реальное положение панели (его использует редактор HUD). */
     private static void live(String id, int x, int y, int w, int h) {
         LIVE.put(id, new int[] {x, y, w, h});
         LIVE_AT.put(id, System.currentTimeMillis());
@@ -1625,6 +1653,7 @@ public class VisualMod implements ClientModInitializer {
             extraAlpha = 1.0;
         }
     }
+
     // ------------------------------------------------------------------ 3D-рамка цели (анимированный каркас)
 
     private static final int[][] BOX_EDGES = {
@@ -1633,7 +1662,6 @@ public class VisualMod implements ClientModInitializer {
         {0, 4}, {1, 5}, {2, 6}, {3, 7}
     };
 
-    /** Точка мира в координаты экрана, null если она позади камеры. */
     private static float[] project(Matrix4f mvp, Vec3 camPos, double x, double y, double z, int sw, int sh) {
         Vector4f v = new Vector4f((float) (x - camPos.x), (float) (y - camPos.y), (float) (z - camPos.z), 1.0f);
         v.mul(mvp);
@@ -1643,7 +1671,6 @@ public class VisualMod implements ClientModInitializer {
         return new float[] {(nx * 0.5f + 0.5f) * sw, (-ny * 0.5f + 0.5f) * sh};
     }
 
-    /** Линия на экране. По ней бежит градиент темы (solid = 0) или один цвет (solid != 0). */
     private static void drawLine(GuiGraphicsExtractor g, float x0, float y0, float x1, float y1,
                                  int th, double phase, int alpha, int solid) {
         float dx = x1 - x0;
@@ -1681,7 +1708,6 @@ public class VisualMod implements ClientModInitializer {
         double ey = nearbyTarget.yo + (nearbyTarget.getY() - nearbyTarget.yo) * partial;
         double ez = nearbyTarget.zo + (nearbyTarget.getZ() - nearbyTarget.zo) * partial;
 
-        // рамка плавно «вдыхается» при появлении
         double grow = 0.82 + 0.18 * boxAlpha;
         double hw = (nearbyTarget.getBbWidth() * 0.5 + 0.1) * grow;
         double fullH = nearbyTarget.getBbHeight() + 0.1;
@@ -1733,7 +1759,6 @@ public class VisualMod implements ClientModInitializer {
             }
 
             if (style == 0) {
-                // два светящихся кольца ездят вверх и вниз по боксу
                 double f = 0.5 + 0.5 * Math.sin(time * 1.8);
                 double[][] corn = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
                 for (int ring = 0; ring < 2; ring++) {
@@ -1750,7 +1775,6 @@ public class VisualMod implements ClientModInitializer {
                         drawLine(g, pa[0], pa[1], pb[0], pb[1], 1, time + ring * 0.5, 0x90, solid);
                     }
                 }
-                // яркие точки в вершинах
                 for (int i = 0; i < 8; i++) {
                     float[] cp = pts[i];
                     if (cp == null) continue;
@@ -1763,6 +1787,7 @@ public class VisualMod implements ClientModInitializer {
             extraAlpha = 1.0;
         }
     }
+
     // ------------------------------------------------------------------ маркер цели (ромб с шевронами)
 
     private static float[] rotPt(float lx, float ly, float cs, float sn, float cx, float cy) {
@@ -1797,7 +1822,6 @@ public class VisualMod implements ClientModInitializer {
 
         extraAlpha = boxAlpha;
         try {
-            // ромб
             float[][] dv = {{0f, -r}, {r, 0f}, {0f, r}, {-r, 0f}};
             for (int i = 0; i < 4; i++) {
                 float[] pa = rotPt(dv[i][0], dv[i][1], cs, sn, cx, cy);
@@ -1805,7 +1829,6 @@ public class VisualMod implements ClientModInitializer {
                 drawLine(g, pa[0], pa[1], pb[0], pb[1], 2, 0.0, 0xE6, diaCol);
             }
 
-            // четыре шеврона, острие смотрит в центр
             float[][] dirs = {{0f, -1f}, {1f, 0f}, {0f, 1f}, {-1f, 0f}};
             for (int i = 0; i < 4; i++) {
                 float ux = dirs[i][0];
@@ -1907,60 +1930,6 @@ public class VisualMod implements ClientModInitializer {
         return w;
     }
 
-    private static void drawTarget(GuiGraphicsExtractor g, Minecraft mc) {
-        long since = System.currentTimeMillis() - targetSeenAt;
-        boolean show = targetEntity != null && targetEntity.isAlive() && since < S("target.hold") * 1000L;
-        targetAlpha += ((show ? 1.0 : 0.0) - targetAlpha) * 0.2;
-        if (targetAlpha < 0.03 || targetEntity == null) return;
-
-        LivingEntity e = targetEntity;
-        Font font = mc.font;
-
-        double max = Math.max(1.0, e.getMaxHealth());
-        double hp = Math.max(0.0, e.getHealth());
-        if (shownFor != e) {
-            shownFor = e;
-            shownHealth = hp;
-        }
-        shownHealth += (hp - shownHealth) * 0.15;
-        double frac = Math.max(0.0, Math.min(1.0, shownHealth / max));
-
-        String name = e.getName().getString();
-        String tag = (e instanceof Player) ? "Player" : "Mob";
-        String hpText = String.format(Locale.ROOT, "%.1f/%.0f", hp, max);
-
-        int w = Math.max(120, 22 + font.width(name) + 10 + font.width(tag) + 8);
-        int h = 38;
-        int[] o = off("target");
-        int x = mc.getWindow().getGuiScaledWidth() / 2 + 18 + o[0];
-        int y = mc.getWindow().getGuiScaledHeight() / 2 + 18 + o[1];
-
-        live("target", x, y, w, h);
-
-        extraAlpha = targetAlpha;
-        try {
-            roundRect(g, x, y, w, h, 4, a(panelBg()));
-
-            int accent = pulse(0);
-            roundRect(g, x + 6, y + 8, 14, 14, 3, a(accent));
-            String letter = name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase();
-            g.text(font, letter, x + 13 - font.width(letter) / 2, y + 11, a(DARK), false);
-
-            g.text(font, name, x + 26, y + 6, a(WHITE), true);
-            g.text(font, tag, x + w - 8 - font.width(tag), y + 6, a(RED), true);
-
-            int bx = x + 26;
-            int bw = w - 26 - 8;
-            int by = y + 19;
-            g.fill(bx, by, bx + bw, by + 5, a(0x44FFFFFF));
-            int fillW = Math.max(frac > 0 ? 1 : 0, (int) (bw * frac));
-            g.fill(bx, by, bx + fillW, by + 5, a(pulse(1)));
-
-            g.text(font, hpText, bx, y + 27, a(GRAY), true);
-        } finally {
-            extraAlpha = 1.0;
-        }
-    }
     // ------------------------------------------------------------------ Target HUD (стиль Nursultan)
 
     private static Method faceMethod = null;
@@ -1992,7 +1961,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    /** Рисует голову игрока. Если не получилось (моб или другая версия игры), вернёт false. */
     private static boolean drawFace(GuiGraphicsExtractor g, LivingEntity e, int x, int y, int size) {
         if (!faceLooked) lookFace();
         if (faceMethod == null) return false;
@@ -2045,11 +2013,9 @@ public class VisualMod implements ClientModInitializer {
         try {
             int accent = pulse(0);
 
-            // панель с обводкой цвета темы
             roundRect(g, x - 1, y - 1, w + 2, h + 2, 7, a((0x66 << 24) | (accent & 0xFFFFFF)));
             roundRect(g, x, y, w, h, 6, a(panelBg()));
 
-            // голова игрока (у мобов буква)
             int hs = 32;
             int hx = x + 6;
             int hy = y + 6;
@@ -2066,13 +2032,11 @@ public class VisualMod implements ClientModInitializer {
                 g.text(font, letter, hx + (hs - font.width(letter)) / 2, hy + (hs - 9) / 2, a(accent), true);
             }
 
-            // имя, здоровье, процент
             int tx = x + 46;
             g.text(font, name, tx, y + 7, a(WHITE), true);
             g.text(font, hpText, tx, y + 19, a(GRAY), true);
             g.text(font, pct, x + w - 8 - font.width(pct), y + 19, a(hpColor), true);
 
-            // полоска здоровья: красный хвост урона и градиент темы
             int bx = tx;
             int bw = w - 46 - 8;
             int bh = 6;
@@ -2211,14 +2175,13 @@ public class VisualMod implements ClientModInitializer {
         int amplifier = 0;
         int ticks = 0;
         boolean infinite = false;
-        int kind = 0; // 0 = полезный, 1 = вредный, 2 = нейтральный
+        int kind = 0;
     }
 
     private static Method potionBlit = null;
     private static Object potionPipeline = null;
     private static boolean potionBlitLooked = false;
 
-    /** Вызов метода без аргументов через рефлексию (работает при любых названиях классов в версии игры). */
     private static Object call0(Object target, String name) {
         if (target == null) return null;
         try {
@@ -2259,7 +2222,6 @@ public class VisualMod implements ClientModInitializer {
         return out;
     }
 
-    /** Путь эффекта в реестре (например "fire_resistance"), нужен для иконки. */
     private static String potionPath(Object holder, Object effect) {
         try {
             Object keyOpt = call0(holder, "unwrapKey");
@@ -2363,7 +2325,6 @@ public class VisualMod implements ClientModInitializer {
         if (potionPipeline == null) potionBlit = null;
     }
 
-    /** Рисует настоящую иконку эффекта. Если не вышло, вернёт false и будет цветной квадрат. */
     private static boolean drawEffectSprite(GuiGraphicsExtractor g, String path, int x, int y, int size) {
         if (!potionBlitLooked) lookPotionBlit();
         if (potionBlit == null || potionPipeline == null || path == null) return false;
@@ -2381,7 +2342,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    /** Базовое положение панели зелий без смещения (зависит от настройки Position). */
     private static int[] potionsBase(int w, int h, int sw, int sh) {
         int pos = S("potions.pos");
         if (pos == 0) return new int[] {6, 46};
@@ -2433,7 +2393,6 @@ public class VisualMod implements ClientModInitializer {
         live("potions", x, y, w, h);
         roundRect(g, x, y, w, h, 6, a(panelBg()));
 
-        // Заголовок с маленькой склянкой
         int accent = pulse(0);
         int ix = x + 8;
         int iy = y + 6;
@@ -2507,7 +2466,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    /** Размеры блока клавиш: {общая ширина, общая высота, размер клавиши, промежуток, высота мыши, высота пробела}. */
     private static int[] keysSize() {
         int k = 18 + 4 * Math.max(1, Math.min(3, S("keys.size")));
         int gap = 3;
@@ -2519,7 +2477,6 @@ public class VisualMod implements ClientModInitializer {
         return new int[] {totalW, totalH, k, gap, mouseH, spaceH};
     }
 
-    /** Базовое положение блока клавиш без смещения (зависит от настройки Position). */
     private static int[] keysBase(int totalW, int totalH, int sw, int sh) {
         int pos = S("keys.pos");
         int x0 = pos == 1 ? sw - totalW - 6 : 6;
@@ -2595,7 +2552,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static final class VisualMenuScreen extends Screen {
-        private int tab = 0; // 0 = Visuals, 1 = HUD, 2 = Unilites, 3 = Settings
+        private int tab = 0;
         private final List<int[]> tabRects = new ArrayList<>();
         private final List<ToggleEntry> entries = new ArrayList<>();
         private final List<SettingRow> rows = new ArrayList<>();
@@ -2604,8 +2561,7 @@ public class VisualMod implements ClientModInitializer {
         private SettingRow dragRow = null;
         private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
         private boolean rightWasDown = isRightDown(Minecraft.getInstance());
-        // ---- конфиги (слоты) ----
-        private final List<int[]> slotHits = new ArrayList<>(); // {x, y, w, h, слот, действие}
+        private final List<int[]> slotHits = new ArrayList<>();
         private int confirmDelSlot = -1;
         private long confirmDelAt = 0L;
         private String cfgMsg = "";
@@ -2827,7 +2783,6 @@ public class VisualMod implements ClientModInitializer {
 
             drawPopup(g, font, mouseX, mouseY);
 
-            // Перетаскивание ползунка
             if (dragRow != null) {
                 if (isLeftDown(minecraft)) {
                     setSliderFromX(dragRow, mouseX);
@@ -2836,7 +2791,6 @@ public class VisualMod implements ClientModInitializer {
                 }
             }
 
-            // Запасной способ клика (если обычный обработчик не сработал)
             boolean down = isLeftDown(minecraft);
             if (down && !leftWasDown) {
                 handleClickAt(mouseX, mouseY, 0);
@@ -2960,7 +2914,6 @@ public class VisualMod implements ClientModInitializer {
             onSettingChanged(openFeature);
         }
 
-        /** Основной способ: обычный обработчик клика. Позицию берём из отрисовки (она в нужном масштабе). */
         @Override
         public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
             clickEvents++;
@@ -2969,7 +2922,6 @@ public class VisualMod implements ClientModInitializer {
             return super.mouseClicked(event, doubleClick);
         }
 
-        /** button: 0 = левая, 1 = правая. Возвращает true, если клик что-то задел. */
         private boolean handleClickAt(int mx, int my, int button) {
             if (popupRect != null && mx >= popupRect[0] && mx <= popupRect[0] + popupRect[2]
                 && my >= popupRect[1] && my <= popupRect[1] + popupRect[3]) {
@@ -3022,7 +2974,6 @@ public class VisualMod implements ClientModInitializer {
             return false;
         }
 
-        /** true, если с прошлого срабатывания прошло слишком мало времени (защита от двойного клика). */
         private boolean debounce() {
             long now = System.currentTimeMillis();
             if (now - lastClickTimeMs < 250) return true;
@@ -3034,7 +2985,7 @@ public class VisualMod implements ClientModInitializer {
     // ------------------------------------------------------------------ меню биндов
 
     private static final class BindsScreen extends Screen {
-        private final List<int[]> nameRects = new ArrayList<>(); // x, y, w, h
+        private final List<int[]> nameRects = new ArrayList<>();
         private final List<int[]> boxRects = new ArrayList<>();
         private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
         private boolean rightWasDown = isRightDown(Minecraft.getInstance());
@@ -3143,7 +3094,6 @@ public class VisualMod implements ClientModInitializer {
                 : "ESC - close   |   clicks: " + clickEvents;
             g.text(font, foot, px + 16, py + panelH - 14, capturingId != null ? WHITE : GRAY, false);
 
-            // Запасной способ клика (если обычный обработчик не сработал)
             boolean down = isLeftDown(minecraft);
             if (down && !leftWasDown) {
                 handleClickAt(mouseX, mouseY, 0);
@@ -3217,7 +3167,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    /** Приблизительное положение панели, если она сейчас не нарисована (например, нет цели). */
     private static int[] fallbackRect(String id, int sw, int sh) {
         int[] o = off(id);
         switch (id) {
@@ -3287,7 +3236,6 @@ public class VisualMod implements ClientModInitializer {
             return e;
         }
 
-        /** Срабатывает при нажатии и затем повторяется, пока клавиша удерживается. */
         private boolean repeat(Minecraft mc, int key) {
             boolean d = rawKeyDown(mc, key);
             long now = System.currentTimeMillis();
@@ -3354,7 +3302,6 @@ public class VisualMod implements ClientModInitializer {
             int sw = width;
             int sh = height;
 
-            // Рамки всех панелей
             for (String id : IDS) {
                 int[] r = hudRect(id, sw, sh);
                 boolean selected = id.equals(selId);
@@ -3372,7 +3319,6 @@ public class VisualMod implements ClientModInitializer {
                 g.text(font, label, lx + 1, ly, selected ? WHITE : GRAY, false);
             }
 
-            // Подсказка и кнопки
             String hint1 = "Drag with LMB   |   RMB: reset element   |   Tab: select   |   Arrows: move (Shift = 5 px)";
             int hw = font.width(hint1);
             int hy = sh - 48;
@@ -3381,7 +3327,6 @@ public class VisualMod implements ClientModInitializer {
             button(g, font, resetBtn, sw / 2 - 90, sh - 28, 84, 16, "Reset All", mouseX, mouseY);
             button(g, font, doneBtn, sw / 2 + 6, sh - 28, 84, 16, "Done", mouseX, mouseY);
 
-            // Мышь: перетаскивание (опрос состояния кнопок, как в остальных меню)
             boolean down = isLeftDown(mc);
             if (down && !leftWasDown) {
                 if (hit(resetBtn, mouseX, mouseY)) {
@@ -3423,7 +3368,6 @@ public class VisualMod implements ClientModInitializer {
             }
             rightWasDown = rdown;
 
-            // Клавиатура: Tab выбирает панель, стрелки двигают
             if (edge(mc, 258)) {
                 int idx = 0;
                 for (int i = 0; i < IDS.length; i++) {
