@@ -79,7 +79,7 @@ public class VisualMod implements ClientModInitializer {
     private static final int RED = 0xFFF87171;
 
     private static final int MOUSE_M3 = 1000; // псевдо-код колёсика мыши в биндах
-    private static final String MARKER_TEXT = "FT"; // буквы в центре маркера, поменяй на свои
+    private static final long MIN_TRIGGER_DELAY_MS = 230L;
 
     private static final String[] PALETTE_NAMES = {"Violet", "Sunset", "Ocean", "Forest", "Crimson", "Mono"};
     private static final int[][] PALETTES = {
@@ -202,6 +202,7 @@ public class VisualMod implements ClientModInitializer {
         reg("trigger", Setting.slider("trigger.range", "Range", 3, 6, 3, " m"));
         reg("trigger", Setting.toggle("trigger.weapon", "Only With Weapon", false));
         reg("trigger", Setting.toggle("trigger.crits", "Crits Only", true));
+        reg("trigger", Setting.toggle("trigger.smart", "Smart Crits", false));
         reg("trigger", Setting.toggle("trigger.space", "Only While Space", false));
         reg("trigger", Setting.toggle("trigger.sprint", "Reset Sprint", true));
         reg("trigger", Setting.toggle("trigger.using", "Not While Using", true));
@@ -256,11 +257,10 @@ public class VisualMod implements ClientModInitializer {
     private static long lastPearlMsg = 0L;
     private static boolean pearlRequest = false;
 
-    // TriggerBot (SpookyTime 26.3)
+    // TriggerBot (логика TriggerClicker + CooldownClicker + AttackCritical)
     private static int triggerRestoreSlot = -1;
     private static int triggerRestoreTicks = 0;
-    private static long lastTriggerAttackMs = 0L;
-    private static int triggerJitterMs = 42;
+    private static long triggerLastClickMs = System.currentTimeMillis();
     private static final ThreadLocalRandom RNG = ThreadLocalRandom.current();
 
     // Бинды
@@ -843,10 +843,11 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ TriggerBot (SpookyTime 26.3)
+    // ------------------------------------------------------------------ TriggerBot
 
     private static void toggleTriggerBot() {
         triggerBot = !triggerBot;
+        triggerLastClickMs = System.currentTimeMillis();
         if (!triggerBot) {
             restoreTriggerSlot(Minecraft.getInstance().player, true);
         }
@@ -879,9 +880,9 @@ public class VisualMod implements ClientModInitializer {
     private static LivingEntity findTriggerTarget(Minecraft mc, LocalPlayer player, double range) {
         Vec3 eyePos = player.getEyePosition(1.0F);
         Vec3 lookVec = player.getLookAngle();
-        double maxDist = Math.min(range, 4.5D); // защита от лишнего рича на сервере
+        double maxDist = Math.max(1.5D, Math.min(range, 4.5D));
         Vec3 endPos = eyePos.add(lookVec.scale(maxDist));
-        AABB searchBox = player.getBoundingBox().expandTowards(lookVec.scale(maxDist)).inflate(0.85D);
+        AABB searchBox = player.getBoundingBox().expandTowards(lookVec.scale(maxDist)).inflate(0.95D);
 
         EntityHitResult hit = ProjectileUtil.getEntityHitResult(
             player,
@@ -892,13 +893,14 @@ public class VisualMod implements ClientModInitializer {
             maxDist * maxDist
         );
         if (hit != null && hit.getEntity() instanceof LivingEntity living) {
-            double entityDistSq = eyePos.distanceToSqr(hit.getLocation());
-            if (entityDistSq > maxDist * maxDist) return null;
-            if (mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK) {
-                double blockDistSq = eyePos.distanceToSqr(mc.hitResult.getLocation());
-                if (blockDistSq + 0.05D < entityDistSq) return null;
+            double distSq = eyePos.distanceToSqr(hit.getLocation());
+            if (distSq <= maxDist * maxDist) {
+                if (mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK) {
+                    double blockDistSq = eyePos.distanceToSqr(mc.hitResult.getLocation());
+                    if (blockDistSq + 0.05D < distSq) return null;
+                }
+                return living;
             }
-            return living;
         }
         return null;
     }
@@ -907,17 +909,52 @@ public class VisualMod implements ClientModInitializer {
         return rawKeyDown(mc, 32) || mc.options.keyJump.isDown();
     }
 
-    private static boolean canCritNow(Minecraft mc, LocalPlayer player) {
-        if (S("trigger.space") == 1 && !isSpaceHeld(mc)) return false;
-        if (S("trigger.crits") == 0) return true;
+    private static boolean isTriggerCooldownReady(LocalPlayer player) {
+        long elapsed = System.currentTimeMillis() - triggerLastClickMs;
+        if (elapsed < MIN_TRIGGER_DELAY_MS) return false;
+        return player.getAttackStrengthScale(1.0F) >= 0.92F;
+    }
 
-        return !player.onGround()
-            && player.fallDistance > 0.04F
-            && !player.onClimbable()
-            && !player.isInWater()
-            && !player.isInLava()
-            && !player.hasEffect(MobEffects.BLINDNESS)
-            && !player.isPassenger();
+    private static boolean hasTriggerMoveRestrictions(LocalPlayer player) {
+        return player.hasEffect(MobEffects.BLINDNESS)
+            || player.hasEffect(MobEffects.LEVITATION)
+            || player.isInWater()
+            || player.isInLava()
+            || player.onClimbable()
+            || player.isPassenger()
+            || player.getAbilities().flying;
+    }
+
+    private static boolean canTriggerCrit(LocalPlayer player) {
+        return !player.onGround() && player.fallDistance > 0.0F;
+    }
+
+    private static boolean hasDistancePredict(LocalPlayer player) {
+        return !player.onGround() && player.fallDistance < 0.0001F;
+    }
+
+    private static void prepareTriggerSprint(Minecraft mc, LocalPlayer player) {
+        if (S("trigger.sprint") == 1 && player.isSprinting()) {
+            mc.options.keySprint.setDown(false);
+            player.setSprinting(false);
+        }
+    }
+
+    private static boolean canTriggerAttackNow(Minecraft mc, LocalPlayer player) {
+        if (!isTriggerCooldownReady(player)) return false;
+        if (S("trigger.space") == 1 && !isSpaceHeld(mc)) return false;
+
+        boolean critsOnly = S("trigger.crits") == 1;
+        boolean smartCrits = S("trigger.smart") == 1;
+        boolean noRestrict = !hasTriggerMoveRestrictions(player);
+
+        if (smartCrits && critsOnly) {
+            return noRestrict ? (canTriggerCrit(player) || player.onGround()) : true;
+        }
+        if (critsOnly && noRestrict) {
+            return canTriggerCrit(player);
+        }
+        return true;
     }
 
     private static int findHotbarAxe(LocalPlayer player) {
@@ -962,12 +999,6 @@ public class VisualMod implements ClientModInitializer {
 
         if (!triggerBot || mc.gameMode == null || getCurrentScreen(mc) != null) return;
         if (S("trigger.using") == 1 && player.isUsingItem()) return;
-        if (S("trigger.space") == 1 && !isSpaceHeld(mc)) return;
-
-        // Чуть более естественный заряд удара + случайный микро-джиттер под SpookyTime
-        if (player.getAttackStrengthScale(0.5F) < 0.94F) return;
-        long now = System.currentTimeMillis();
-        if (now - lastTriggerAttackMs < triggerJitterMs) return;
 
         if (S("trigger.weapon") == 1) {
             ItemStack main = player.getMainHandItem();
@@ -977,8 +1008,17 @@ public class VisualMod implements ClientModInitializer {
         }
 
         double range = S("trigger.range");
+        if (findTriggerTarget(mc, player, Math.min(range + 0.25D, 4.5D)) != null
+            && (canTriggerAttackNow(mc, player) || hasDistancePredict(player))) {
+            prepareTriggerSprint(mc, player);
+        }
+
         LivingEntity target = findTriggerTarget(mc, player, range);
         if (target == null) return;
+
+        if (canTriggerAttackNow(mc, player) || hasDistancePredict(player)) {
+            prepareTriggerSprint(mc, player);
+        }
 
         boolean breakingShield = false;
         if (S("trigger.shield") == 1 && target.isBlocking()) {
@@ -988,22 +1028,21 @@ public class VisualMod implements ClientModInitializer {
                 triggerRestoreSlot = curSlot;
                 triggerRestoreTicks = 2;
                 setSelectedSlot(player, axeSlot);
-                return; // ждём 1 тик применения слота на клиенте перед ударом топором
+                return;
             } else if (player.getMainHandItem().is(ItemTags.AXES)) {
                 breakingShield = true;
             }
         }
 
-        if (!breakingShield && !canCritNow(mc, player)) return;
+        if (!breakingShield && !canTriggerAttackNow(mc, player)) return;
 
         if (S("trigger.sprint") == 1 && player.isSprinting()) {
-            player.setSprinting(false);
+            return;
         }
 
+        triggerLastClickMs = System.currentTimeMillis() + RNG.nextInt(0, 20);
         mc.gameMode.attack(player, target);
         swingHand(player, InteractionHand.MAIN_HAND);
-        lastTriggerAttackMs = now;
-        triggerJitterMs = RNG.nextInt(25, 75);
     }
 
     // ------------------------------------------------------------------ Render Tweaks
@@ -1011,7 +1050,6 @@ public class VisualMod implements ClientModInitializer {
     private static Object nauseaHolder = null;
     private static boolean nauseaLooked = false;
 
-    /** Убирает с экрана картинку огня: сбрасывает признак горения у клиентской копии игрока. */
     private static void clearFireVisual(LocalPlayer player) {
         try {
             for (Method m : player.getClass().getMethods()) {
@@ -1025,7 +1063,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    /** Убирает на клиенте эффект тошноты, чтобы экран не качался и не искажался. */
     private static void clearNausea(LocalPlayer player) {
         try {
             if (!nauseaLooked) {
@@ -1050,7 +1087,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    /** Убирает тряску камеры при уроне. */
     private static void clearHurt(LocalPlayer player) {
         try {
             Field f = LivingEntity.class.getField("hurtTime");
@@ -1064,7 +1100,7 @@ public class VisualMod implements ClientModInitializer {
         notifyPlayer("Render Tweaks -> " + onOff(renderTweaks));
     }
 
-    // ------------------------------------------------------------------ World Tweaks (время и погода на экране)
+    // ------------------------------------------------------------------ World Tweaks
 
     private static void invokeFloat(Object o, String name, float v) {
         try {
@@ -1111,7 +1147,7 @@ public class VisualMod implements ClientModInitializer {
         notifyPlayer("World Tweaks -> " + onOff(worldTweaks) + " (RMB on the card: time and weather)");
     }
 
-    // ------------------------------------------------------------------ оптимизация (пресет настроек)
+    // ------------------------------------------------------------------ оптимизация
 
     private static Object optionInstance(Minecraft mc, String name) {
         try {
@@ -1209,7 +1245,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    /** На клиенте обычный addEffect игнорируется, нужен forceAddEffect. */
     private static boolean forceNightVision(LocalPlayer player) {
         MobEffectInstance inst = new MobEffectInstance(MobEffects.NIGHT_VISION, 400, 0, false, false, false);
         try {
@@ -1654,7 +1689,7 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ 3D-рамка цели (анимированный каркас)
+    // ------------------------------------------------------------------ 3D-рамка цели
 
     private static final int[][] BOX_EDGES = {
         {0, 1}, {2, 3}, {4, 5}, {6, 7},
@@ -1788,7 +1823,7 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ маркер цели (ромб с шевронами)
+    // ------------------------------------------------------------------ маркер цели
 
     private static float[] rotPt(float lx, float ly, float cs, float sn, float cx, float cy) {
         return new float[] {cx + lx * cs - ly * sn, cy + lx * sn + ly * cs};
@@ -1930,7 +1965,7 @@ public class VisualMod implements ClientModInitializer {
         return w;
     }
 
-    // ------------------------------------------------------------------ Target HUD (стиль Nursultan)
+    // ------------------------------------------------------------------ Target HUD
 
     private static Method faceMethod = null;
     private static boolean faceLooked = false;
