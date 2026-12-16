@@ -18,6 +18,7 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
@@ -26,9 +27,12 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
@@ -190,6 +194,16 @@ public class VisualMod implements ClientModInitializer {
         reg("potions", Setting.choice("potions.sort", "Sort", new String[] {"Time", "Name"}, 0));
         reg("potions", Setting.toggle("potions.icons", "Icons", true));
         reg("potions", Setting.toggle("potions.warn", "Warn When Low", true));
+
+        reg("trigger", Setting.choice("trigger.targets", "Targets",
+            new String[] {"Players", "Players + Mobs", "All Living"}, 0));
+        reg("trigger", Setting.slider("trigger.range", "Range", 3, 6, 3, " m"));
+        reg("trigger", Setting.toggle("trigger.weapon", "Only With Weapon", false));
+        reg("trigger", Setting.toggle("trigger.crits", "Crits Only", true));
+        reg("trigger", Setting.toggle("trigger.space", "Only While Space", false));
+        reg("trigger", Setting.toggle("trigger.sprint", "Reset Sprint", true));
+        reg("trigger", Setting.toggle("trigger.using", "Not While Using", true));
+        reg("trigger", Setting.toggle("trigger.shield", "Auto Break Shield", false));
     }
 
     private static int S(String id) {
@@ -209,6 +223,7 @@ public class VisualMod implements ClientModInitializer {
     private static boolean worldTweaks = false;
     private static boolean clickPearl = false;
     private static boolean itemSwap = true;
+    private static boolean triggerBot = false;
     private static boolean showPills = true;
     private static boolean showCompass = true;
     private static boolean showModules = true;
@@ -238,6 +253,10 @@ public class VisualMod implements ClientModInitializer {
     private static int pearlWait = 0;
     private static long lastPearlMsg = 0L;
     private static boolean pearlRequest = false;
+
+    // TriggerBot
+    private static int triggerRestoreSlot = -1;
+    private static int triggerRestoreTicks = 0;
 
     // Бинды
     private static final Map<String, Integer> binds = new LinkedHashMap<>();
@@ -615,6 +634,7 @@ public class VisualMod implements ClientModInitializer {
         l.add(new Feature("tweaks", "Render Tweaks", () -> renderTweaks, VisualMod::toggleRenderTweaks));
         l.add(new Feature("keys", "Keystrokes", () -> keystrokes, VisualMod::toggleKeystrokes));
         l.add(new Feature("world", "World Tweaks", () -> worldTweaks, VisualMod::toggleWorldTweaks));
+        l.add(new Feature("trigger", "TriggerBot", () -> triggerBot, VisualMod::toggleTriggerBot));
         l.add(new Feature("pearlon", "Click Pearl: Enable", () -> clickPearl, VisualMod::toggleClickPearl));
         l.add(new Feature("pearl", "Click Pearl: Throw", null, VisualMod::requestPearl));
         l.add(new Feature("swap", "Item Swap", null, VisualMod::requestSwap));
@@ -807,6 +827,120 @@ public class VisualMod implements ClientModInitializer {
         } else {
             notifyPlayer("Click Pearl -> OFF");
         }
+    }
+
+    // ------------------------------------------------------------------ TriggerBot
+
+    private static void toggleTriggerBot() {
+        triggerBot = !triggerBot;
+        notifyPlayer("TriggerBot -> " + onOff(triggerBot));
+    }
+
+    private static boolean isValidTriggerTarget(LocalPlayer player, Entity e) {
+        if (!(e instanceof LivingEntity living)) return false;
+        if (living == player || !living.isAlive() || living.isSpectator()) return false;
+        if (living.isInvisibleTo(player)) return false;
+
+        int mode = S("trigger.targets"); // 0 = Players, 1 = Players + Mobs, 2 = All Living
+        if (mode == 0) return living instanceof Player;
+        if (mode == 1) return living instanceof Player || !living.getType().getCategory().isFriendly();
+        return true;
+    }
+
+    private static LivingEntity findTriggerTarget(Minecraft mc, LocalPlayer player, double range) {
+        Vec3 eyePos = player.getEyePosition(1.0F);
+        Vec3 lookVec = player.getLookAngle();
+        Vec3 endPos = eyePos.add(lookVec.scale(range));
+        AABB searchBox = player.getBoundingBox().expandTowards(lookVec.scale(range)).inflate(1.0D);
+
+        EntityHitResult hit = ProjectileUtil.getEntityHitResult(
+            player,
+            eyePos,
+            endPos,
+            searchBox,
+            entity -> isValidTriggerTarget(player, entity),
+            range * range
+        );
+        if (hit != null && hit.getEntity() instanceof LivingEntity living) {
+            if (mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK) {
+                double blockDistSq = eyePos.distanceToSqr(mc.hitResult.getLocation());
+                double entityDistSq = eyePos.distanceToSqr(hit.getLocation());
+                if (blockDistSq < entityDistSq) return null;
+            }
+            return living;
+        }
+        return null;
+    }
+
+    private static boolean canCritNow(Minecraft mc, LocalPlayer player) {
+        if (S("trigger.crits") == 0) return true;
+        if (S("trigger.space") == 1 && !mc.options.keyJump.isDown()) return true;
+
+        return !player.onGround()
+            && player.fallDistance > 0.0F
+            && !player.onClimbable()
+            && !player.isInWater()
+            && !player.isInLava()
+            && !player.hasEffect(MobEffects.BLINDNESS)
+            && !player.isPassenger();
+    }
+
+    private static int findHotbarAxe(LocalPlayer player) {
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = player.getInventory().getItem(i);
+            if (!st.isEmpty() && st.is(ItemTags.AXES)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static void handleTriggerBot(Minecraft mc, LocalPlayer player) {
+        if (triggerRestoreTicks > 0) {
+            triggerRestoreTicks--;
+            if (triggerRestoreTicks == 0 && triggerRestoreSlot >= 0) {
+                setSelectedSlot(player, triggerRestoreSlot);
+                triggerRestoreSlot = -1;
+            }
+        }
+
+        if (!triggerBot || mc.gameMode == null || getCurrentScreen(mc) != null) return;
+        if (S("trigger.using") == 1 && player.isUsingItem()) return;
+        if (player.getAttackStrengthScale(0.5F) < 0.92F) return;
+
+        if (S("trigger.weapon") == 1) {
+            ItemStack main = player.getMainHandItem();
+            if (!main.is(ItemTags.SWORDS) && !main.is(ItemTags.AXES)) {
+                return;
+            }
+        }
+
+        double range = S("trigger.range");
+        LivingEntity target = findTriggerTarget(mc, player, range);
+        if (target == null) return;
+
+        boolean breakingShield = false;
+        if (S("trigger.shield") == 1 && target.isBlocking()) {
+            int axeSlot = findHotbarAxe(player);
+            int curSlot = getSelectedSlot(player);
+            if (axeSlot >= 0 && curSlot >= 0 && axeSlot != curSlot) {
+                triggerRestoreSlot = curSlot;
+                triggerRestoreTicks = 2;
+                setSelectedSlot(player, axeSlot);
+                breakingShield = true;
+            } else if (player.getMainHandItem().is(ItemTags.AXES)) {
+                breakingShield = true;
+            }
+        }
+
+        if (!breakingShield && !canCritNow(mc, player)) return;
+
+        if (S("trigger.sprint") == 1 && player.isSprinting()) {
+            player.setSprinting(false);
+        }
+
+        mc.gameMode.attack(player, target);
+        player.swing(InteractionHand.MAIN_HAND);
     }
 
     // ------------------------------------------------------------------ Render Tweaks
@@ -1177,6 +1311,7 @@ public class VisualMod implements ClientModInitializer {
         zoomEnabled = false;
         renderTweaks = false;
         worldTweaks = false;
+        triggerBot = false;
         applyZoom(mc);
         applyFullbright(mc);
         if (performanceBoost) {
@@ -1265,6 +1400,8 @@ public class VisualMod implements ClientModInitializer {
             handlePearl(mc, player, trigger);
         }
 
+        handleTriggerBot(mc, player);
+
         if (renderTweaks) {
             if (S("tweaks.fire") == 1) clearFireVisual(player);
             if (S("tweaks.nausea") == 1) clearNausea(player);
@@ -1314,7 +1451,7 @@ public class VisualMod implements ClientModInitializer {
         hudAlpha += ((hud ? 1.0 : 0.0) - hudAlpha) * 0.18;
         if (hudAlpha < 0.03) return;
 
-                if (S("hitbox.3d") == 1) {
+        if (S("hitbox.3d") == 1) {
             drawTargetBox3D(g, mc, p, tickCounter);
         } else {
             drawTargetBox(g, mc, p, tickCounter);
@@ -1533,7 +1670,7 @@ public class VisualMod implements ClientModInitializer {
         if (S("hitbox.style") == 3) {
             drawTargetMarker(g, mc, ex, ey, ez, fullH, mvp, camPos, sw, sh);
             return;
-        }    
+        }
         float[][] pts = new float[8][];
         for (int i = 0; i < 8; i++) {
             double wx = ex + ((i & 1) != 0 ? hw : -hw);
@@ -1593,9 +1730,8 @@ public class VisualMod implements ClientModInitializer {
         } finally {
             extraAlpha = 1.0;
         }
+    }
     // ------------------------------------------------------------------ маркер цели (ромб с шевронами)
-
-        }
 
     private static float[] rotPt(float lx, float ly, float cs, float sn, float cx, float cy) {
         return new float[] {cx + lx * cs - ly * sn, cy + lx * sn + ly * cs};
@@ -1652,12 +1788,11 @@ public class VisualMod implements ClientModInitializer {
                 drawLine(g, tip[0], tip[1], a1[0], a1[1], 2, 0.0, 0xF0, chevCol);
                 drawLine(g, tip[0], tip[1], a2[0], a2[1], 2, 0.0, 0xF0, chevCol);
             }
-
-            
         } finally {
             extraAlpha = 1.0;
         }
     }
+
     private static void drawPills(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
         Font font = mc.font;
         int fps = mc.getFps();
@@ -1926,6 +2061,7 @@ public class VisualMod implements ClientModInitializer {
             extraAlpha = 1.0;
         }
     }
+
     private static void drawCompass(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
         Font font = mc.font;
         int[] o = off("compass");
@@ -1962,6 +2098,7 @@ public class VisualMod implements ClientModInitializer {
         if (performanceBoost) list.add("Boost");
         if (renderTweaks) list.add("Tweaks");
         if (worldTweaks) list.add("World");
+        if (triggerBot) list.add("TriggerBot");
         if (clickPearl) list.add("Pearl");
         list.add(mc.options.mainHand().get() == HumanoidArm.LEFT ? "Hand: Left" : "Hand: Right");
         list.sort((s1, s2) -> Integer.compare(font.width(s2), font.width(s1)));
@@ -2537,6 +2674,7 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Render Tweaks", renderTweaks, VisualMod::toggleRenderTweaks, "tweaks"));
                 entries.add(new ToggleEntry("Keystrokes", keystrokes, VisualMod::toggleKeystrokes, "keys"));
                 entries.add(new ToggleEntry("World Tweaks", worldTweaks, VisualMod::toggleWorldTweaks, "world"));
+                entries.add(new ToggleEntry("TriggerBot", triggerBot, VisualMod::toggleTriggerBot, "trigger"));
             } else if (tab == 1) {
                 entries.add(new ToggleEntry("HUD Master", hud, VisualMod::toggleHudMaster, "theme"));
                 entries.add(new ToggleEntry("Pills (FPS / Coords)", showPills, VisualMod::togglePills, null));
@@ -3327,6 +3465,7 @@ public class VisualMod implements ClientModInitializer {
         putFlag(p, "worldTweaks", worldTweaks);
         putFlag(p, "clickPearl", clickPearl);
         putFlag(p, "itemSwap", itemSwap);
+        putFlag(p, "triggerBot", triggerBot);
         putFlag(p, "pills", showPills);
         putFlag(p, "compass", showCompass);
         putFlag(p, "modules", showModules);
@@ -3387,6 +3526,7 @@ public class VisualMod implements ClientModInitializer {
         worldTweaks = getFlag(p, "worldTweaks", worldTweaks);
         clickPearl = getFlag(p, "clickPearl", clickPearl);
         itemSwap = getFlag(p, "itemSwap", itemSwap);
+        triggerBot = getFlag(p, "triggerBot", triggerBot);
         showPills = getFlag(p, "pills", showPills);
         showCompass = getFlag(p, "compass", showCompass);
         showModules = getFlag(p, "modules", showModules);
