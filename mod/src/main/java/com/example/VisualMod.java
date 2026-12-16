@@ -32,7 +32,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
@@ -79,7 +78,6 @@ public class VisualMod implements ClientModInitializer {
     private static final int RED = 0xFFF87171;
 
     private static final int MOUSE_M3 = 1000; // псевдо-код колёсика мыши в биндах
-    private static final long MIN_TRIGGER_DELAY_MS = 230L;
 
     private static final String[] PALETTE_NAMES = {"Violet", "Sunset", "Ocean", "Forest", "Crimson", "Mono"};
     private static final int[][] PALETTES = {
@@ -197,12 +195,14 @@ public class VisualMod implements ClientModInitializer {
         reg("potions", Setting.toggle("potions.icons", "Icons", true));
         reg("potions", Setting.toggle("potions.warn", "Warn When Low", true));
 
+        reg("trigger", Setting.choice("trigger.mode", "Bypass Mode",
+            new String[] {"Grim", "Legit", "SpookyTime"}, 2));
         reg("trigger", Setting.choice("trigger.targets", "Targets",
             new String[] {"Players", "Players + Mobs", "All Living"}, 0));
         reg("trigger", Setting.slider("trigger.range", "Range", 3, 6, 3, " m"));
         reg("trigger", Setting.toggle("trigger.weapon", "Only With Weapon", false));
-        reg("trigger", Setting.toggle("trigger.crits", "Crits Only", true));
-        reg("trigger", Setting.toggle("trigger.smart", "Smart Crits", false));
+        reg("trigger", Setting.toggle("trigger.crits", "Crits Only", false));
+        reg("trigger", Setting.toggle("trigger.smart", "Smart Crits", true));
         reg("trigger", Setting.toggle("trigger.space", "Only While Space", false));
         reg("trigger", Setting.toggle("trigger.sprint", "Reset Sprint", true));
         reg("trigger", Setting.toggle("trigger.using", "Not While Using", true));
@@ -257,10 +257,11 @@ public class VisualMod implements ClientModInitializer {
     private static long lastPearlMsg = 0L;
     private static boolean pearlRequest = false;
 
-    // TriggerBot (логика TriggerClicker + CooldownClicker + AttackCritical)
+    // TriggerBot
     private static int triggerRestoreSlot = -1;
     private static int triggerRestoreTicks = 0;
-    private static long triggerLastClickMs = System.currentTimeMillis();
+    private static long triggerLastClickMs = 0L;
+    private static int triggerNextDelayMs = 240;
     private static final ThreadLocalRandom RNG = ThreadLocalRandom.current();
 
     // Бинды
@@ -843,15 +844,23 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ TriggerBot
+    // ------------------------------------------------------------------ TriggerBot (Grim / Legit / SpookyTime)
+
+    private static String triggerModeName() {
+        int mode = S("trigger.mode");
+        if (mode == 0) return "Grim";
+        if (mode == 1) return "Legit";
+        return "SpookyTime";
+    }
 
     private static void toggleTriggerBot() {
         triggerBot = !triggerBot;
         triggerLastClickMs = System.currentTimeMillis();
+        triggerNextDelayMs = rollTriggerDelay(S("trigger.mode"));
         if (!triggerBot) {
             restoreTriggerSlot(Minecraft.getInstance().player, true);
         }
-        notifyPlayer("TriggerBot -> " + onOff(triggerBot));
+        notifyPlayer("TriggerBot [" + triggerModeName() + "] -> " + onOff(triggerBot));
     }
 
     private static void restoreTriggerSlot(LocalPlayer player, boolean force) {
@@ -877,10 +886,23 @@ public class VisualMod implements ClientModInitializer {
         return true;
     }
 
-    private static LivingEntity findTriggerTarget(Minecraft mc, LocalPlayer player, double range) {
+    private static double effectiveTriggerRange(int bypassMode, double rawRange) {
+        double clamped = Math.max(2.2D, Math.min(rawRange, 4.5D));
+        if (bypassMode == 2) {
+            // SpookyTime: держим дистанцию около 3.0-3.15
+            return Math.min(clamped, 3.15D);
+        }
+        if (bypassMode == 0) {
+            // Grim: аккуратный порог в пределах 3.05
+            return Math.min(clamped, 3.05D);
+        }
+        // Legit
+        return Math.min(clamped, 3.2D);
+    }
+
+    private static LivingEntity findTriggerTarget(Minecraft mc, LocalPlayer player, double maxDist) {
         Vec3 eyePos = player.getEyePosition(1.0F);
         Vec3 lookVec = player.getLookAngle();
-        double maxDist = Math.max(1.5D, Math.min(range, 4.5D));
         Vec3 endPos = eyePos.add(lookVec.scale(maxDist));
         AABB searchBox = player.getBoundingBox().expandTowards(lookVec.scale(maxDist)).inflate(0.95D);
 
@@ -895,10 +917,6 @@ public class VisualMod implements ClientModInitializer {
         if (hit != null && hit.getEntity() instanceof LivingEntity living) {
             double distSq = eyePos.distanceToSqr(hit.getLocation());
             if (distSq <= maxDist * maxDist) {
-                if (mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK) {
-                    double blockDistSq = eyePos.distanceToSqr(mc.hitResult.getLocation());
-                    if (blockDistSq + 0.05D < distSq) return null;
-                }
                 return living;
             }
         }
@@ -909,10 +927,26 @@ public class VisualMod implements ClientModInitializer {
         return rawKeyDown(mc, 32) || mc.options.keyJump.isDown();
     }
 
-    private static boolean isTriggerCooldownReady(LocalPlayer player) {
+    private static int rollTriggerDelay(int bypassMode) {
+        if (bypassMode == 0) {
+            return RNG.nextInt(235, 285); // Grim
+        }
+        if (bypassMode == 1) {
+            return RNG.nextInt(250, 340); // Legit
+        }
+        return RNG.nextInt(230, 275); // SpookyTime
+    }
+
+    private static float requiredAttackStrength(int bypassMode) {
+        if (bypassMode == 0) return 0.94F; // Grim
+        if (bypassMode == 1) return 0.90F; // Legit
+        return 0.92F; // SpookyTime
+    }
+
+    private static boolean isTriggerCooldownReady(LocalPlayer player, int bypassMode) {
         long elapsed = System.currentTimeMillis() - triggerLastClickMs;
-        if (elapsed < MIN_TRIGGER_DELAY_MS) return false;
-        return player.getAttackStrengthScale(1.0F) >= 0.92F;
+        if (elapsed < triggerNextDelayMs) return false;
+        return player.getAttackStrengthScale(1.0F) >= requiredAttackStrength(bypassMode);
     }
 
     private static boolean hasTriggerMoveRestrictions(LocalPlayer player) {
@@ -933,15 +967,18 @@ public class VisualMod implements ClientModInitializer {
         return !player.onGround() && player.fallDistance < 0.0001F;
     }
 
-    private static void prepareTriggerSprint(Minecraft mc, LocalPlayer player) {
-        if (S("trigger.sprint") == 1 && player.isSprinting()) {
-            mc.options.keySprint.setDown(false);
+    private static void prepareTriggerSprint(Minecraft mc, LocalPlayer player, int bypassMode) {
+        if (S("trigger.sprint") != 1) return;
+        if (player.isSprinting()) {
+            if (bypassMode != 1) {
+                mc.options.keySprint.setDown(false);
+            }
             player.setSprinting(false);
         }
     }
 
-    private static boolean canTriggerAttackNow(Minecraft mc, LocalPlayer player) {
-        if (!isTriggerCooldownReady(player)) return false;
+    private static boolean canTriggerAttackNow(Minecraft mc, LocalPlayer player, int bypassMode) {
+        if (!isTriggerCooldownReady(player, bypassMode)) return false;
         if (S("trigger.space") == 1 && !isSpaceHeld(mc)) return false;
 
         boolean critsOnly = S("trigger.crits") == 1;
@@ -1007,17 +1044,23 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        double range = S("trigger.range");
-        if (findTriggerTarget(mc, player, Math.min(range + 0.25D, 4.5D)) != null
-            && (canTriggerAttackNow(mc, player) || hasDistancePredict(player))) {
-            prepareTriggerSprint(mc, player);
+        int bypassMode = S("trigger.mode");
+        double maxDist = effectiveTriggerRange(bypassMode, S("trigger.range"));
+
+        // Ранний расчёт и сброс спринта чуть дальше основной дистанции (для Grim и SpookyTime)
+        if (bypassMode != 1) {
+            double predictDist = Math.min(maxDist + 0.20D, 3.45D);
+            if (findTriggerTarget(mc, player, predictDist) != null
+                && (canTriggerAttackNow(mc, player, bypassMode) || hasDistancePredict(player))) {
+                prepareTriggerSprint(mc, player, bypassMode);
+            }
         }
 
-        LivingEntity target = findTriggerTarget(mc, player, range);
+        LivingEntity target = findTriggerTarget(mc, player, maxDist);
         if (target == null) return;
 
-        if (canTriggerAttackNow(mc, player) || hasDistancePredict(player)) {
-            prepareTriggerSprint(mc, player);
+        if (bypassMode != 1 && (canTriggerAttackNow(mc, player, bypassMode) || hasDistancePredict(player))) {
+            prepareTriggerSprint(mc, player, bypassMode);
         }
 
         boolean breakingShield = false;
@@ -1034,13 +1077,15 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        if (!breakingShield && !canTriggerAttackNow(mc, player)) return;
+        if (!breakingShield && !canTriggerAttackNow(mc, player, bypassMode)) return;
 
-        if (S("trigger.sprint") == 1 && player.isSprinting()) {
-            return;
+        // Сбрасываем спринт прямо перед атакой, но не блокируем удар при удержании клавиши бега
+        if (bypassMode != 1) {
+            prepareTriggerSprint(mc, player, bypassMode);
         }
 
-        triggerLastClickMs = System.currentTimeMillis() + RNG.nextInt(0, 20);
+        triggerLastClickMs = System.currentTimeMillis();
+        triggerNextDelayMs = rollTriggerDelay(bypassMode);
         mc.gameMode.attack(player, target);
         swingHand(player, InteractionHand.MAIN_HAND);
     }
