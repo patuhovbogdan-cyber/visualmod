@@ -314,9 +314,18 @@ public class VisualMod implements ClientModInitializer {
         loadOffsets();
         loadSettings();
         loadBinds();
+        boolean dirtyBinds = false;
         if (!binds.containsKey("_swapAlt")) {
             binds.put("_swapAlt", 1);
             binds.put("swap", 342); // 342 = левый Alt
+            dirtyBinds = true;
+        }
+        if (!binds.containsKey("_triggerR")) {
+            binds.put("_triggerR", 1);
+            binds.put("trigger", 82); // 82 = R
+            dirtyBinds = true;
+        }
+        if (dirtyBinds) {
             saveBinds();
         }
         KeyMapping.Category category =
