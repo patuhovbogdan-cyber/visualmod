@@ -1,4 +1,4 @@
-package com.example.visualmod;
+package com.example;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
@@ -77,7 +77,8 @@ public class VisualMod implements ClientModInitializer {
     private static final int YELLOW = 0xFFFACC15;
     private static final int RED = 0xFFF87171;
 
-    private static final int MOUSE_M3 = 1000; // псевдо-код колёсика мыши в биндах     private static final String MARKER_TEXT = "FT"; // буквы в центре маркера, поменяй на свои
+    private static final int MOUSE_M3 = 1000; // псевдо-код колёсика мыши в биндах
+    private static final String MARKER_TEXT = "FT"; // буквы в центре маркера, поменяй на свои
 
     private static final String[] PALETTE_NAMES = {"Violet", "Sunset", "Ocean", "Forest", "Crimson", "Mono"};
     private static final int[][] PALETTES = {
@@ -895,6 +896,28 @@ public class VisualMod implements ClientModInitializer {
         return -1;
     }
 
+    private static void swingHand(LocalPlayer player, InteractionHand hand) {
+        for (Method m : LivingEntity.class.getMethods()) {
+            if (!m.getName().equals("swing")) continue;
+            Class<?>[] pt = m.getParameterTypes();
+            if (pt.length == 1 && pt[0].isAssignableFrom(InteractionHand.class)) {
+                try {
+                    m.invoke(player, hand);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            } else if (pt.length == 3 && pt[0].isAssignableFrom(InteractionHand.class) && pt[2] == boolean.class) {
+                Object[] enumConsts = pt[1].isEnum() ? pt[1].getEnumConstants() : null;
+                Object anim = (enumConsts != null && enumConsts.length > 0) ? enumConsts[0] : null;
+                try {
+                    m.invoke(player, hand, anim, true);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
     private static void handleTriggerBot(Minecraft mc, LocalPlayer player) {
         if (triggerRestoreTicks > 0) {
             triggerRestoreTicks--;
@@ -940,7 +963,7 @@ public class VisualMod implements ClientModInitializer {
         }
 
         mc.gameMode.attack(player, target);
-        player.swing(InteractionHand.MAIN_HAND);
+        swingHand(player, InteractionHand.MAIN_HAND);
     }
 
     // ------------------------------------------------------------------ Render Tweaks
@@ -3697,4 +3720,3 @@ public class VisualMod implements ClientModInitializer {
         return Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 }
-// END OF FILE
