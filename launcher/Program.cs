@@ -1,11 +1,11 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using CmlLib.Core;
 using CmlLib.Core.Auth;
-using CmlLib.Core.Installers;
 using CmlLib.Core.ModLoaders.FabricMC;
 using CmlLib.Core.ProcessBuilder;
 
@@ -16,128 +16,473 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
-        ApplicationConfiguration.Initialize();
+        Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
         Application.Run(new MainForm());
     }
 }
 
-/// <summary>
-/// Лаунчер "Aurora": безрамочное окно, анимированный фон, стеклянные карточки,
-/// светящаяся кнопка запуска. Логика запуска (Fabric + мод + Fabric API) осталась прежней.
-/// Весь интерфейс рисуется вручную на одной поверхности, только поле ника — настоящий TextBox.
-/// </summary>
+// ---------------------------------------------------------------- тема
+
+internal static class T
+{
+    public static readonly Color Bg1 = Color.FromArgb(0x16, 0x14, 0x1E);
+    public static readonly Color Bg2 = Color.FromArgb(0x0E, 0x0D, 0x13);
+    public static readonly Color Card = Color.FromArgb(0x1A, 0x19, 0x22);
+    public static readonly Color CardBorder = Color.FromArgb(0x2A, 0x28, 0x36);
+    public static readonly Color InputBg = Color.FromArgb(0x23, 0x21, 0x2C);
+    public static readonly Color Ghost = Color.FromArgb(0x2D, 0x2B, 0x38);
+    public static readonly Color A = Color.FromArgb(0xA8, 0x55, 0xF7);
+    public static readonly Color B = Color.FromArgb(0x22, 0xD3, 0xEE);
+    public static readonly Color Text = Color.White;
+    public static readonly Color Dark = Color.FromArgb(0x12, 0x12, 0x18);
+    public static readonly Color Muted = Color.FromArgb(0x9C, 0xA3, 0xAF);
+    public static readonly Color Green = Color.FromArgb(0x4A, 0xDE, 0x80);
+    public static readonly Color Red = Color.FromArgb(0xF8, 0x71, 0x71);
+
+    public static readonly Font Title = new("Segoe UI", 15f, FontStyle.Bold);
+    public static readonly Font H2 = new("Segoe UI", 12f, FontStyle.Bold);
+    public static readonly Font Body = new("Segoe UI", 10f);
+    public static readonly Font Small = new("Segoe UI", 9f);
+    public static readonly Font Label = new("Segoe UI", 8f, FontStyle.Bold);
+    public static readonly Font Big = new("Segoe UI", 13f, FontStyle.Bold);
+    public static readonly Font FInput = new("Segoe UI", 11f);
+}
+
+internal static class Gfx
+{
+    public static GraphicsPath Round(RectangleF r, float rad)
+    {
+        var p = new GraphicsPath();
+        float d = rad * 2f;
+        if (rad <= 0.5f || r.Width < d || r.Height < d)
+        {
+            p.AddRectangle(r);
+            return p;
+        }
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    public static void FillRound(Graphics g, Brush b, RectangleF r, float rad)
+    {
+        using var p = Round(r, rad);
+        g.FillPath(b, p);
+    }
+
+    public static void StrokeRound(Graphics g, Color c, RectangleF r, float rad, float w = 1f)
+    {
+        using var p = Round(r, rad);
+        using var pen = new Pen(c, w);
+        g.DrawPath(pen, p);
+    }
+
+    public static Color Lerp(Color a, Color b, float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        return Color.FromArgb(
+            (int)(a.A + (b.A - a.A) * t),
+            (int)(a.R + (b.R - a.R) * t),
+            (int)(a.G + (b.G - a.G) * t),
+            (int)(a.B + (b.B - a.B) * t));
+    }
+
+    public static void Smooth(Graphics g)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+    }
+
+    public static void Text(Graphics g, string s, Font f, Color c, Rectangle r, TextFormatFlags fl)
+    {
+        TextRenderer.DrawText(g, s, f, r, c, fl | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+    }
+
+    public static void TextAt(Graphics g, string s, Font f, Color c, int x, int y)
+    {
+        TextRenderer.DrawText(g, s, f, new Point(x, y), c, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+    }
+
+    public static int Measure(string s, Font f)
+    {
+        return TextRenderer.MeasureText(s, f, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
+    }
+
+    public static void Glow(Graphics g, float cx, float cy, float radius, Color c, int alpha)
+    {
+        using var path = new GraphicsPath();
+        path.AddEllipse(cx - radius, cy - radius, radius * 2, radius * 2);
+        using var pb = new PathGradientBrush(path)
+        {
+            CenterColor = Color.FromArgb(alpha, c),
+            SurroundColors = new[] { Color.FromArgb(0, c) }
+        };
+        g.FillPath(pb, path);
+    }
+}
+
+// ---------------------------------------------------------------- свои элементы управления
+
+internal sealed class GlowButton : Control
+{
+    public bool Primary { get; set; }
+    private float _hover;
+    private bool _over;
+    private bool _down;
+    private readonly System.Windows.Forms.Timer _t = new() { Interval = 15 };
+
+    public GlowButton()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                 | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+        BackColor = T.Card;
+        _t.Tick += (_, _) =>
+        {
+            float target = _over && Enabled ? 1f : 0f;
+            _hover += (target - _hover) * 0.25f;
+            if (Math.Abs(target - _hover) < 0.01f)
+            {
+                _hover = target;
+                _t.Stop();
+            }
+            Invalidate();
+        };
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _over = true; _t.Start(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _over = false; _down = false; _t.Start(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { _down = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        Gfx.Smooth(g);
+        g.Clear(BackColor);
+        if (Width < 12 || Height < 12) return;
+
+        if (Primary)
+        {
+            var r = new RectangleF(6, 6, Width - 12, Height - 12);
+            if (Enabled)
+            {
+                for (int i = 3; i >= 1; i--)
+                {
+                    var gr = r;
+                    gr.Inflate(i * 2f, i * 2f);
+                    using var gb = new SolidBrush(Color.FromArgb((int)(8 + 14 * _hover), T.A));
+                    Gfx.FillRound(g, gb, gr, 14 + i * 2);
+                }
+                var cA = Gfx.Lerp(T.A, Color.White, 0.10f * _hover);
+                var cB = Gfx.Lerp(T.B, Color.White, 0.10f * _hover);
+                using var br = new LinearGradientBrush(r, cA, cB, 0f);
+                var rr = r;
+                if (_down) rr.Inflate(-1.5f, -1.5f);
+                Gfx.FillRound(g, br, rr, 14);
+            }
+            else
+            {
+                using var br = new SolidBrush(T.Ghost);
+                Gfx.FillRound(g, br, r, 14);
+            }
+            var tc = Enabled ? T.Dark : T.Muted;
+            Gfx.Text(g, Text, T.Big, tc, Rectangle.Round(r), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+        else
+        {
+            var r = new RectangleF(1, 1, Width - 3, Height - 3);
+            var fill = Gfx.Lerp(T.Ghost, Color.FromArgb(0x3A, 0x37, 0x4A), _hover);
+            using (var br = new SolidBrush(fill)) Gfx.FillRound(g, br, r, 8);
+            Gfx.StrokeRound(g, Gfx.Lerp(T.CardBorder, T.A, _hover * 0.8f), r, 8);
+            var tc = Enabled ? T.Text : T.Muted;
+            Gfx.Text(g, Text, T.Small, tc, Rectangle.Round(r), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _t.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+internal sealed class FancyProgress : Control
+{
+    public double Value { get; set; }
+    public double DisplayValue { get; private set; }
+    public bool Indeterminate { get; set; }
+    public string Status { get; set; } = "";
+    public string Right { get; set; } = "";
+    public Color StatusColor { get; set; } = T.Muted;
+
+    public FancyProgress()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                 | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = T.Card;
+    }
+
+    public void Step()
+    {
+        DisplayValue += (Value - DisplayValue) * 0.2;
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        Gfx.Smooth(g);
+        g.Clear(BackColor);
+        if (Width < 80) return;
+
+        var fl = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+        Gfx.Text(g, Status, T.Small, StatusColor, new Rectangle(0, 0, Width - 60, 20), fl);
+        Gfx.Text(g, Right, T.Small, T.Muted, new Rectangle(Width - 60, 0, 60, 20),
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+
+        var bar = new RectangleF(0, 28, Width, 10);
+        using (var tb = new SolidBrush(T.InputBg)) Gfx.FillRound(g, tb, bar, 5);
+
+        using var clip = Gfx.Round(bar, 5);
+        g.SetClip(clip);
+        if (Indeterminate)
+        {
+            float segW = Width * 0.35f;
+            float pos = (Environment.TickCount % 1500) / 1500f * (Width + segW) - segW;
+            var seg = new RectangleF(pos, bar.Y, segW, bar.Height);
+            using var br = new LinearGradientBrush(seg, T.A, T.B, 0f);
+            g.FillRectangle(br, seg);
+        }
+        else
+        {
+            float w = (float)(Math.Clamp(DisplayValue, 0.0, 1.0) * Width);
+            if (w >= 2f)
+            {
+                var fill = new RectangleF(0, bar.Y, w, bar.Height);
+                using var br = new LinearGradientBrush(new RectangleF(0, bar.Y, Math.Max(w, 2f), bar.Height), T.A, T.B, 0f);
+                g.FillRectangle(br, fill);
+                // блик
+                float shine = (Environment.TickCount % 2000) / 2000f * (w + 60) - 60;
+                using var sb = new SolidBrush(Color.FromArgb(40, Color.White));
+                g.FillRectangle(sb, shine, bar.Y, 40, bar.Height);
+            }
+        }
+        g.ResetClip();
+    }
+}
+
+internal sealed class RamSlider : Control
+{
+    public int Min { get; set; } = 2;
+    public int Max { get; set; } = 12;
+    private int _v = 4;
+    private bool _drag;
+    public event Action? ValueChanged;
+
+    public int Value
+    {
+        get => _v;
+        set
+        {
+            int n = Math.Clamp(value, Min, Max);
+            if (n == _v) return;
+            _v = n;
+            Invalidate();
+            ValueChanged?.Invoke();
+        }
+    }
+
+    public RamSlider()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                 | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+        BackColor = T.Card;
+    }
+
+    private void SetFromX(int x)
+    {
+        float f = (x - 12f) / Math.Max(1f, Width - 24f);
+        Value = Min + (int)Math.Round(Math.Clamp(f, 0f, 1f) * (Max - Min));
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e) { _drag = true; SetFromX(e.X); base.OnMouseDown(e); }
+    protected override void OnMouseMove(MouseEventArgs e) { if (_drag) SetFromX(e.X); base.OnMouseMove(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { _drag = false; base.OnMouseUp(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        Gfx.Smooth(g);
+        g.Clear(BackColor);
+        if (Width < 40) return;
+
+        float x0 = 12f;
+        float x1 = Width - 12f;
+        float cy = Height / 2f;
+        float frac = (_v - Min) / (float)Math.Max(1, Max - Min);
+        float tx = x0 + (x1 - x0) * frac;
+
+        var track = new RectangleF(x0, cy - 3, x1 - x0, 6);
+        using (var tb = new SolidBrush(T.InputBg)) Gfx.FillRound(g, tb, track, 3);
+
+        if (tx - x0 >= 2)
+        {
+            var fill = new RectangleF(x0, cy - 3, tx - x0, 6);
+            using var br = new LinearGradientBrush(new RectangleF(x0, cy - 3, Math.Max(tx - x0, 2f), 6), T.A, T.B, 0f);
+            Gfx.FillRound(g, br, fill, 3);
+        }
+
+        for (int i = Min; i <= Max; i++)
+        {
+            float px = x0 + (x1 - x0) * ((i - Min) / (float)Math.Max(1, Max - Min));
+            using var tk = new SolidBrush(i <= _v ? Color.FromArgb(120, T.B) : Color.FromArgb(60, Color.White));
+            g.FillRectangle(tk, px - 0.5f, cy + 8, 1, 4);
+        }
+
+        for (int i = 3; i >= 1; i--)
+        {
+            using var gb = new SolidBrush(Color.FromArgb(14, T.A));
+            g.FillEllipse(gb, tx - 8 - i * 2, cy - 8 - i * 2, 16 + i * 4, 16 + i * 4);
+        }
+        using (var wb = new SolidBrush(Color.White)) g.FillEllipse(wb, tx - 8, cy - 8, 16, 16);
+        using (var pen = new Pen(T.A, 3f)) g.DrawEllipse(pen, tx - 6, cy - 6, 12, 12);
+    }
+}
+
+internal sealed class SwitchControl : Control
+{
+    private bool _on;
+    public event Action? Changed;
+
+    public bool On
+    {
+        get => _on;
+        set
+        {
+            if (_on == value) return;
+            _on = value;
+            Invalidate();
+            Changed?.Invoke();
+        }
+    }
+
+    public SwitchControl()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                 | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+        BackColor = T.Card;
+    }
+
+    protected override void OnClick(EventArgs e)
+    {
+        On = !On;
+        base.OnClick(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        Gfx.Smooth(g);
+        g.Clear(BackColor);
+        var r = new RectangleF(1, 1, Width - 3, Height - 3);
+        if (_on)
+        {
+            using var br = new LinearGradientBrush(r, T.A, T.B, 0f);
+            Gfx.FillRound(g, br, r, r.Height / 2);
+        }
+        else
+        {
+            using var br = new SolidBrush(T.Ghost);
+            Gfx.FillRound(g, br, r, r.Height / 2);
+        }
+        float d = r.Height - 6;
+        float kx = _on ? r.Right - d - 3 : r.X + 3;
+        using var kb = new SolidBrush(_on ? Color.White : Color.FromArgb(0x6B, 0x68, 0x7B));
+        g.FillEllipse(kb, kx, r.Y + 3, d, d);
+    }
+}
+
+// ---------------------------------------------------------------- главное окно
+
 internal sealed class MainForm : Form
 {
-    // ───────────────────────── параметры запуска (как в оригинале) ─────────────────────────
     private const string McVersion = "26.3";
     private const string ModFileName = "visualmod.jar";
-    // Ссылка на jar мода (в сборке OWNER/REPO заменяется на ваш репозиторий автоматически).
+    // В сборке OWNER/REPO заменяется на ваш репозиторий автоматически.
     private const string ModUrl = "https://github.com/OWNER/REPO/releases/latest/download/visualmod.jar";
 
     private static readonly string GameDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), ".visualmod");
     private static readonly string SettingsPath = Path.Combine(GameDir, "launcher.json");
+    private static readonly string LogPath = Path.Combine(GameDir, "launcher.log");
 
-    private static readonly int[] RamOptions = { 2048, 4096, 6144, 8192 };
-    private int ramMb = 4096;
+    private static readonly string[] Chips =
+    {
+        "Full Bright", "Hitbox", "Zoom", "Potions HUD", "Keystrokes", "Click Pearl",
+        "Item Swap", "Binds", "Configs", "Compass", "Armor HUD", "HUD Editor"
+    };
 
-    // ───────────────────────── перетаскивание окна ─────────────────────────
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
-    private const int WM_NCLBUTTONDOWN = 0xA1, HTCAPTION = 2;
 
-    // ───────────────────────── размеры ─────────────────────────
-    private const int W = 940, H = 580, SidebarW = 224;
-    private const float CX = SidebarW + 36;        // левый край контента
-    private const float CW = W - SidebarW - 72;    // ширина контента
+    private readonly TextBox _name;
+    private readonly RamSlider _ram;
+    private readonly SwitchControl _closeAfter;
+    private readonly GlowButton _play;
+    private readonly GlowButton _open;
+    private readonly GlowButton _update;
+    private readonly FancyProgress _prog;
+    private readonly System.Windows.Forms.Timer _anim;
 
-    // ───────────────────────── темы ─────────────────────────
-    private sealed record Theme(string Name, Color A, Color B);
+    private float _phase;
+    private bool _busy;
+    private bool _nameError;
+    private int _hover; // 0 = нет, 1 = свернуть, 2 = закрыть
+    private Rectangle _minRect;
+    private Rectangle _closeRect;
 
-    private static readonly Theme[] Themes =
-    {
-        new("Фиолет", Color.FromArgb(139, 92, 246), Color.FromArgb(236, 72, 153)),
-        new("Океан",  Color.FromArgb(34, 211, 238), Color.FromArgb(99, 102, 241)),
-        new("Закат",  Color.FromArgb(251, 146, 60), Color.FromArgb(244, 63, 94)),
-        new("Мята",   Color.FromArgb(52, 211, 153), Color.FromArgb(34, 211, 238)),
-    };
-
-    private static readonly Color Muted = Color.FromArgb(150, 160, 185);
-    private static readonly Color FieldBg = Color.FromArgb(24, 24, 38);
-    private static readonly Color ErrorRed = Color.FromArgb(248, 113, 113);
-
-    // Возможности мода (только описание, мод управляется из игры по Right Shift)
-    private static readonly (string Name, string Desc)[] ModFeatures =
-    {
-        ("Full Bright",        "Яркость без ламп и факелов"),
-        ("Hitbox Customizer",  "Рамка вокруг существ поблизости"),
-        ("Zoom",               "Приближение с настройкой FOV"),
-        ("Performance Boost",  "Пресет настроек для FPS"),
-        ("Render Tweaks",      "Без огня, тошноты и тряски"),
-        ("Keystrokes",         "WASD, мышь и CPS на экране"),
-        ("World Tweaks",       "Своё время и погода"),
-        ("HUD",                "FPS, координаты, компас, броня"),
-    };
-
-    private sealed class Particle
-    {
-        public float X, Y, Vx, Vy, R;
-        public int A;
-    }
-
-    // ───────────────────────── состояние ─────────────────────────
-    private readonly List<(RectangleF R, string Id)> hits = new();
-    private readonly Dictionary<string, float> anim = new();
-    private readonly List<Particle> particles = new();
-    private readonly Random rnd = new();
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 16 };
-
-    private string? hover;
-    private int page, themeIndex, tick;
-    private Color curA, curB;
-    private bool busy, closeAfter = true, statusIsError;
-    private string status = "";
-
-    private readonly TextBox nameBox = new()
-    {
-        BorderStyle = BorderStyle.None,
-        MaxLength = 16,
-        Text = "Player",
-        BackColor = FieldBg,
-        ForeColor = Color.White,
-        Font = new Font("Segoe UI Semibold", 12.5f),
-    };
-
-    // ───────────────────────── шрифты ─────────────────────────
-    private readonly Font fTitle = new("Segoe UI", 44f, FontStyle.Bold);
-    private readonly Font fH1 = new("Segoe UI", 24f, FontStyle.Bold);
-    private readonly Font fBody = new("Segoe UI", 10.5f);
-    private readonly Font fBodyB = new("Segoe UI Semibold", 11f);
-    private readonly Font fSmall = new("Segoe UI", 9f);
-    private readonly Font fTiny = new("Segoe UI Semibold", 8f);
-    private readonly Font fStat = new("Segoe UI Semibold", 17f);
-    private readonly Font fBtn = new("Segoe UI", 15f, FontStyle.Bold);
-    private readonly Font fLogo = new("Segoe UI", 20f, FontStyle.Bold);
-    private readonly Font fBrand = new("Segoe UI Semibold", 12f);
-    private readonly Font fIcon = new("Segoe MDL2 Assets", 14f);
+    private const int CardY = 88;
+    private const int RightX = 332;
+    private const int RightW = 484;
+    private const int CardH = 388;
 
     public MainForm()
     {
-        Text = $"ThunderVisual Launcher — {McVersion}";
-        AutoScaleMode = AutoScaleMode.None;
+        Text = "Visual Mod Launcher";
+        ClientSize = new Size(840, 500);
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(W, H);
-        BackColor = Color.FromArgb(11, 11, 20);
+        BackColor = T.Bg2;
         DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
 
-        using (var p = Round(new RectangleF(0, 0, W, H), 18))
-            Region = new Region(p);
+        int cx = RightX + 24;
+        int cw = RightW - 48;
 
-        // поле ника: настоящий TextBox поверх нарисованной карточки
-        nameBox.SetBounds((int)CX + 18, 226 + 24, (int)CW - 36, 24);
-        nameBox.KeyDown += (_, e) =>
+        _name = new TextBox
+        {
+            BorderStyle = BorderStyle.None,
+            BackColor = T.InputBg,
+            ForeColor = T.Text,
+            Font = T.FInput,
+            MaxLength = 16,
+            Width = cw - 28,
+            Text = "Player"
+        };
+        _name.Location = new Point(cx + 14, CardY + 44 + (38 - _name.Height) / 2);
+        _name.GotFocus += (_, _) => Invalidate();
+        _name.LostFocus += (_, _) => Invalidate();
+        _name.TextChanged += (_, _) => { _nameError = false; Invalidate(); };
+        _name.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)
             {
@@ -145,26 +490,234 @@ internal sealed class MainForm : Form
                 _ = PlayAsync();
             }
         };
-        Controls.Add(nameBox);
+
+        _ram = new RamSlider { Bounds = new Rectangle(cx, CardY + 122, cw, 30), Value = 4 };
+        _ram.ValueChanged += () => Invalidate();
+
+        _closeAfter = new SwitchControl { Bounds = new Rectangle(cx + cw - 44, CardY + 168, 44, 24), On = true };
+
+        _play = new GlowButton { Primary = true, Text = "PLAY", Bounds = new Rectangle(cx - 6, CardY + 204, cw + 12, 68) };
+        _play.Click += async (_, _) => await PlayAsync();
+
+        _prog = new FancyProgress { Bounds = new Rectangle(cx, CardY + 284, cw, 42), Status = "Ready to play" };
+
+        _open = new GlowButton { Text = "Open folder", Bounds = new Rectangle(cx, CardY + 342, 140, 30) };
+        _open.Click += (_, _) => OpenFolder();
+
+        _update = new GlowButton { Text = "Update mod", Bounds = new Rectangle(cx + 150, CardY + 342, 130, 30) };
+        _update.Click += async (_, _) => await UpdateModOnlyAsync();
+
+        Controls.AddRange(new Control[] { _name, _ram, _closeAfter, _play, _prog, _open, _update });
+
+        _closeRect = new Rectangle(Width - 24 - 34, 22, 34, 28);
+        _minRect = new Rectangle(_closeRect.X - 40, 22, 34, 28);
 
         LoadSettings();
-        curA = Themes[themeIndex].A;
-        curB = Themes[themeIndex].B;
+        UpdateRegion();
 
-        for (int i = 0; i < 48; i++) particles.Add(NewParticle(true));
+        _anim = new System.Windows.Forms.Timer { Interval = 33 };
+        _anim.Tick += (_, _) =>
+        {
+            _phase += 0.03f;
+            _prog.Step();
+            Invalidate(new Rectangle(0, 0, Width, Height), false);
+        };
+        _anim.Start();
+    }
 
-        timer.Tick += (_, _) => Step();
-        timer.Start();
+    // ------------------------------------------------------------ окно
+
+    private void UpdateRegion()
+    {
+        using var path = Gfx.Round(new RectangleF(0, 0, Width, Height), 16);
+        Region?.Dispose();
+        Region = new Region(path);
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        if (Width > 0 && Height > 0) UpdateRegion();
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        timer.Stop();
-        timer.Dispose();
+        _anim.Stop();
+        _anim.Dispose();
         base.OnFormClosed(e);
     }
 
-    // ───────────────────────── настройки лаунчера ─────────────────────────
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        int h = _closeRect.Contains(e.Location) ? 2 : (_minRect.Contains(e.Location) ? 1 : 0);
+        if (h != _hover)
+        {
+            _hover = h;
+            Cursor = h > 0 ? Cursors.Hand : Cursors.Default;
+            Invalidate(new Rectangle(_minRect.X - 4, 10, 100, 50));
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        if (_hover != 0)
+        {
+            _hover = 0;
+            Invalidate(new Rectangle(_minRect.X - 4, 10, 100, 50));
+        }
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            if (_closeRect.Contains(e.Location))
+            {
+                Close();
+                return;
+            }
+            if (_minRect.Contains(e.Location))
+            {
+                WindowState = FormWindowState.Minimized;
+                return;
+            }
+            if (e.Y < 80)
+            {
+                ReleaseCapture();
+                SendMessage(Handle, 0xA1, 0x2, 0);
+            }
+        }
+        base.OnMouseDown(e);
+    }
+
+    // ------------------------------------------------------------ отрисовка
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        Gfx.Smooth(g);
+
+        using (var bg = new LinearGradientBrush(new Rectangle(0, 0, Width, Height), T.Bg1, T.Bg2, 90f))
+            g.FillRectangle(bg, 0, 0, Width, Height);
+
+        Gfx.Glow(g, Width * 0.22f + (float)Math.Sin(_phase) * 40f, 130f + (float)Math.Cos(_phase * 0.8f) * 30f, 270f, T.A, 40);
+        Gfx.Glow(g, Width * 0.86f + (float)Math.Cos(_phase * 0.7f) * 50f, Height * 0.78f + (float)Math.Sin(_phase * 0.9f) * 30f, 300f, T.B, 28);
+
+        DrawHeader(g);
+        DrawLeftCard(g);
+        DrawRightCard(g);
+
+        Gfx.StrokeRound(g, T.CardBorder, new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 16);
+    }
+
+    private void DrawHeader(Graphics g)
+    {
+        // логотип-ромб
+        var pts = new[]
+        {
+            new PointF(48, 26), new PointF(60, 38), new PointF(48, 50), new PointF(36, 38)
+        };
+        using (var lb = new LinearGradientBrush(new RectangleF(36, 26, 24, 24), T.A, T.B, 45f))
+            g.FillPolygon(lb, pts);
+
+        using (var tb = new LinearGradientBrush(new RectangleF(70, 20, 190, 30), T.A, T.B, 0f))
+            g.DrawString("VISUAL MOD", T.Title, tb, 70, 20);
+        Gfx.TextAt(g, "Minecraft " + McVersion + "  ·  Fabric", T.Small, T.Muted, 71, 46);
+
+        DrawHeaderBtn(g, _minRect, "–", _hover == 1, false);
+        DrawHeaderBtn(g, _closeRect, "×", _hover == 2, true);
+    }
+
+    private static void DrawHeaderBtn(Graphics g, Rectangle r, string s, bool hover, bool danger)
+    {
+        if (hover)
+        {
+            var c = danger ? Color.FromArgb(0x55, T.Red) : Color.FromArgb(0x30, Color.White);
+            using var br = new SolidBrush(c);
+            Gfx.FillRound(g, br, r, 8);
+        }
+        Gfx.Text(g, s, T.H2, hover && danger ? T.Text : T.Muted, r,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    }
+
+    private void DrawCard(Graphics g, RectangleF r)
+    {
+        using (var br = new SolidBrush(T.Card)) Gfx.FillRound(g, br, r, 14);
+        Gfx.StrokeRound(g, T.CardBorder, r, 14);
+        var line = new RectangleF(r.X + 22, r.Y, r.Width - 44, 2);
+        using var lb = new LinearGradientBrush(line, T.A, T.B, 0f);
+        g.FillRectangle(lb, line);
+    }
+
+    private void DrawLeftCard(Graphics g)
+    {
+        int lx = 24, ly = CardY, lw = 292, lh = CardH;
+        DrawCard(g, new RectangleF(lx, ly, lw, lh));
+
+        Gfx.TextAt(g, "What's inside", T.H2, T.Text, lx + 20, ly + 20);
+        Gfx.TextAt(g, "Everything is built into the mod", T.Small, T.Muted, lx + 20, ly + 42);
+
+        int chipX = lx + 20;
+        int chipY = ly + 76;
+        int maxX = lx + lw - 20;
+        foreach (var chip in Chips)
+        {
+            int tw = Gfx.Measure(chip, T.Small);
+            int w = tw + 34;
+            if (chipX + w > maxX)
+            {
+                chipX = lx + 20;
+                chipY += 34;
+            }
+            var cr = new RectangleF(chipX, chipY, w, 26);
+            using (var br = new SolidBrush(T.InputBg)) Gfx.FillRound(g, br, cr, 13);
+            using (var db = new LinearGradientBrush(new RectangleF(chipX + 10, chipY + 10, 7, 7), T.A, T.B, 45f))
+                g.FillEllipse(db, chipX + 10, chipY + 10, 7, 7);
+            Gfx.TextAt(g, chip, T.Small, T.Text, chipX + 24, chipY + 5);
+            chipX += w + 8;
+        }
+
+        string[] infos =
+        {
+            "Minecraft " + McVersion + " + Fabric",
+            "Fabric API installs automatically",
+            "Mod updates on every launch"
+        };
+        int by = ly + lh - 110;
+        using (var sep = new SolidBrush(Color.FromArgb(40, Color.White)))
+            g.FillRectangle(sep, lx + 20, by - 12, lw - 40, 1);
+        for (int i = 0; i < infos.Length; i++)
+        {
+            int y = by + i * 28;
+            using var db = new LinearGradientBrush(new RectangleF(lx + 20, y + 5, 8, 8), T.A, T.B, 45f);
+            g.FillEllipse(db, lx + 20, y + 5, 8, 8);
+            Gfx.TextAt(g, infos[i], T.Small, T.Muted, lx + 38, y + 2);
+        }
+    }
+
+    private void DrawRightCard(Graphics g)
+    {
+        DrawCard(g, new RectangleF(RightX, CardY, RightW, CardH));
+        int cx = RightX + 24;
+        int cw = RightW - 48;
+
+        Gfx.TextAt(g, "NICKNAME", T.Label, T.Muted, cx, CardY + 22);
+        var inputRect = new RectangleF(cx, CardY + 44, cw, 38);
+        using (var br = new SolidBrush(T.InputBg)) Gfx.FillRound(g, br, inputRect, 10);
+        var border = _nameError ? T.Red : (_name.Focused ? T.A : T.CardBorder);
+        Gfx.StrokeRound(g, border, inputRect, 10, _name.Focused || _nameError ? 1.5f : 1f);
+
+        Gfx.TextAt(g, "MEMORY", T.Label, T.Muted, cx, CardY + 100);
+        Gfx.Text(g, _ram.Value + " GB", T.Body, T.A, new Rectangle(cx, CardY + 98, cw, 18),
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+
+        Gfx.TextAt(g, "Close launcher after start", T.Body, T.Text, cx, CardY + 171);
+    }
+
+    // ------------------------------------------------------------ настройки
+
     private void LoadSettings()
     {
         try
@@ -172,68 +725,171 @@ internal sealed class MainForm : Form
             if (!File.Exists(SettingsPath)) return;
             using var doc = JsonDocument.Parse(File.ReadAllText(SettingsPath));
             var root = doc.RootElement;
-            if (root.TryGetProperty("name", out var n))
-                nameBox.Text = n.GetString() ?? "Player";
-            if (root.TryGetProperty("theme", out var t) && t.TryGetInt32(out var ti))
-                themeIndex = Math.Clamp(ti, 0, Themes.Length - 1);
-            if (root.TryGetProperty("ram", out var r) && r.TryGetInt32(out var ri) && RamOptions.Contains(ri))
-                ramMb = ri;
-            if (root.TryGetProperty("closeAfter", out var c) &&
-                (c.ValueKind == JsonValueKind.True || c.ValueKind == JsonValueKind.False))
-                closeAfter = c.GetBoolean();
+            if (root.TryGetProperty("name", out var n)) _name.Text = n.GetString() ?? "Player";
+            if (root.TryGetProperty("ram", out var r) && r.TryGetInt32(out int ram)) _ram.Value = ram;
+            if (root.TryGetProperty("closeAfter", out var c)) _closeAfter.On = c.GetBoolean();
         }
-        catch { /* игнорируем битые настройки */ }
+        catch { /* битые настройки игнорируем */ }
     }
 
-    private void SaveSettings()
+    private void SaveSettings(string name)
     {
         try
         {
             Directory.CreateDirectory(GameDir);
             File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new
             {
-                name = nameBox.Text.Trim(),
-                theme = themeIndex,
-                ram = ramMb,
-                closeAfter,
+                name,
+                ram = _ram.Value,
+                closeAfter = _closeAfter.On
             }));
         }
-        catch { /* не критично */ }
+        catch { }
     }
 
-    // ───────────────────────── запуск игры (логика оригинала) ─────────────────────────
-    private void SetStatus(string text, bool error = false)
+    private static void Log(string text)
     {
-        status = text;
-        statusIsError = error;
+        try
+        {
+            Directory.CreateDirectory(GameDir);
+            File.AppendAllText(LogPath, "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + text + Environment.NewLine);
+        }
+        catch { }
+    }
+
+    // ------------------------------------------------------------ статус и прогресс
+
+    private void SetStatus(string text, Color? color = null)
+    {
+        _prog.Status = text;
+        _prog.StatusColor = color ?? T.Muted;
+        _prog.Invalidate();
+    }
+
+    private void HookProgress(MinecraftLauncher launcher)
+    {
+        try
+        {
+            var ev = launcher.GetType().GetEvent("FileProgressChanged");
+            if (ev?.EventHandlerType is not { IsGenericType: true } handlerType) return;
+            var argType = handlerType.GetGenericArguments()[0];
+            var method = typeof(MainForm)
+                .GetMethod(nameof(OnFileProgress), BindingFlags.Instance | BindingFlags.NonPublic)!
+                .MakeGenericMethod(argType);
+            var del = Delegate.CreateDelegate(handlerType, this, method);
+            ev.AddEventHandler(launcher, del);
+        }
+        catch (Exception ex)
+        {
+            Log("Progress hook failed: " + ex.Message);
+        }
+    }
+
+    private void OnFileProgress<T>(object? sender, T e)
+    {
+        try
+        {
+            var t = typeof(T);
+            int done = Convert.ToInt32(t.GetProperty("ProgressedTasks")?.GetValue(e) ?? 0);
+            int total = Convert.ToInt32(t.GetProperty("TotalTasks")?.GetValue(e) ?? 0);
+            if (total <= 0 || IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(new Action(() =>
+            {
+                _prog.Indeterminate = false;
+                _prog.Value = Math.Min(1.0, done / (double)total);
+                _prog.Right = (int)(_prog.Value * 100) + "%";
+            }));
+        }
+        catch { }
+    }
+
+    // ------------------------------------------------------------ действия
+
+    private static bool ValidName(string name)
+    {
+        return name.Length >= 3 && name.Length <= 16 && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
+    }
+
+    private void OpenFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(GameDir);
+            Process.Start("explorer.exe", GameDir);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Cannot open folder: " + ex.Message, T.Red);
+        }
+    }
+
+    private async Task UpdateModOnlyAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        _update.Enabled = false;
+        _prog.Indeterminate = true;
+        _prog.Right = "";
+        try
+        {
+            SetStatus("Updating mod...");
+            var modsDir = Path.Combine(GameDir, "mods");
+            Directory.CreateDirectory(modsDir);
+            bool ok = await DownloadModAsync(modsDir);
+            _prog.Indeterminate = false;
+            _prog.Value = ok ? 1 : 0;
+            SetStatus(ok ? "Mod updated to the latest build" : "GitHub is unreachable, using the local copy",
+                ok ? T.Green : T.Red);
+        }
+        catch (Exception ex)
+        {
+            _prog.Indeterminate = false;
+            Log(ex.ToString());
+            SetStatus("Error: " + ex.Message, T.Red);
+        }
+        finally
+        {
+            _busy = false;
+            if (!IsDisposed) _update.Enabled = true;
+        }
     }
 
     private async Task PlayAsync()
     {
-        if (busy) return;
+        if (_busy) return;
 
-        var name = nameBox.Text.Trim();
-        if (name.Length < 3 || name.Length > 16 || !name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+        var name = _name.Text.Trim();
+        if (!ValidName(name))
         {
-            SetStatus("Ник: 3–16 символов, латиница, цифры или _", true);
-            nameBox.Focus();
+            _nameError = true;
+            SetStatus("Nickname: 3-16 characters, letters, digits and _", T.Red);
+            Invalidate();
             return;
         }
 
-        busy = true;
+        _busy = true;
+        _play.Text = "LAUNCHING...";
+        _play.Enabled = false;
+        _update.Enabled = false;
+        _prog.Indeterminate = true;
+        _prog.Value = 0;
+        _prog.Right = "";
+        SetStatus("Preparing...");
+
         try
         {
-            SaveSettings();
+            SaveSettings(name);
             Directory.CreateDirectory(GameDir);
 
             var path = new MinecraftPath(GameDir);
             var launcher = new MinecraftLauncher(path);
+            HookProgress(launcher);
 
-            SetStatus("Установка Fabric...");
+            SetStatus("Installing Fabric...");
             var fabric = new FabricInstaller(new HttpClient());
             var versionName = await fabric.Install(McVersion, path);
 
-            SetStatus("Установка модов...");
+            SetStatus("Updating mods...");
             var modsDir = Path.Combine(GameDir, "mods");
             Directory.CreateDirectory(modsDir);
             await DownloadModAsync(modsDir);
@@ -242,32 +898,54 @@ internal sealed class MainForm : Form
             var option = new MLaunchOption
             {
                 Session = MSession.CreateOfflineSession(name),
-                MaximumRamMb = ramMb,
+                MaximumRamMb = _ram.Value * 1024,
             };
 
-            SetStatus("Установка игры и запуск (первый раз долго)...");
+            SetStatus("Downloading game files (the first launch takes a while)...");
             var process = await launcher.InstallAndBuildProcessAsync(versionName, option);
             process.StartInfo.WorkingDirectory = GameDir;
             process.StartInfo.CreateNoWindow = true;
             process.StartInfo.UseShellExecute = false;
             process.Start();
 
-            SetStatus("Игра запущена");
-            await Task.Delay(3000);
-            if (closeAfter) Close();
+            _prog.Indeterminate = false;
+            _prog.Value = 1;
+            _prog.Right = "100%";
+            SetStatus("Game started. Have fun!", T.Green);
+
+            await Task.Delay(2500);
+            if (_closeAfter.On)
+            {
+                Close();
+                return;
+            }
         }
         catch (Exception ex)
         {
-            SetStatus("Ошибка запуска. Подробности в окне.", true);
-            MessageBox.Show(ex.ToString(), "Ошибка");
+            _prog.Indeterminate = false;
+            _prog.Value = 0;
+            _prog.Right = "";
+            Log(ex.ToString());
+            SetStatus("Error: " + ex.Message, T.Red);
+            MessageBox.Show(ex.Message + "\n\nDetails: " + LogPath, "Launch error",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
-            busy = false;
+            _busy = false;
+            if (!IsDisposed)
+            {
+                _play.Text = "PLAY";
+                _play.Enabled = true;
+                _update.Enabled = true;
+            }
         }
     }
 
-    private static async Task DownloadModAsync(string modsDir)
+    // ------------------------------------------------------------ загрузки
+
+    /// <summary>true, если свежий мод скачан; false, если не вышло, но локальная копия есть.</summary>
+    private static async Task<bool> DownloadModAsync(string modsDir)
     {
         var target = Path.Combine(modsDir, ModFileName);
         var temp = target + ".tmp";
@@ -278,13 +956,16 @@ internal sealed class MainForm : Form
             var bytes = await http.GetByteArrayAsync(ModUrl);
             await File.WriteAllBytesAsync(temp, bytes);
             File.Move(temp, target, overwrite: true);
+            return true;
         }
         catch (Exception ex)
         {
             if (File.Exists(temp)) File.Delete(temp);
+            Log("Mod download failed: " + ex.Message);
             // Если скачать не вышло, но старая версия уже лежит в mods, продолжаем с ней
             if (!File.Exists(target))
-                throw new InvalidOperationException($"Не удалось скачать мод с {ModUrl}: {ex.Message}");
+                throw new InvalidOperationException("Could not download the mod from GitHub: " + ex.Message);
+            return false;
         }
     }
 
@@ -301,540 +982,22 @@ internal sealed class MainForm : Form
 
         using var doc = JsonDocument.Parse(await http.GetStringAsync(url));
         if (doc.RootElement.GetArrayLength() == 0)
-            throw new InvalidOperationException($"Fabric API для {McVersion} не найден на Modrinth");
+            throw new InvalidOperationException("Fabric API for " + McVersion + " was not found on Modrinth");
 
         var files = doc.RootElement[0].GetProperty("files");
         var chosen = files[0];
         foreach (var f in files.EnumerateArray())
         {
-            if (f.TryGetProperty("primary", out var p) && p.GetBoolean()) { chosen = f; break; }
+            if (f.TryGetProperty("primary", out var p) && p.GetBoolean())
+            {
+                chosen = f;
+                break;
+            }
         }
 
         var fileName = chosen.GetProperty("filename").GetString()!;
         var bytes = await http.GetByteArrayAsync(chosen.GetProperty("url").GetString()!);
         await File.WriteAllBytesAsync(Path.Combine(modsDir, fileName), bytes);
-    }
-
-    // ───────────────────────── анимация ─────────────────────────
-    private Particle NewParticle(bool anywhere) => new()
-    {
-        X = rnd.Next(W),
-        Y = anywhere ? rnd.Next(H) : H + 10,
-        Vx = (float)(rnd.NextDouble() - 0.5) * 0.4f,
-        Vy = -(0.15f + (float)rnd.NextDouble() * 0.4f),
-        R = 1f + (float)rnd.NextDouble() * 1.8f,
-        A = 40 + rnd.Next(110),
-    };
-
-    private void Step()
-    {
-        tick++;
-
-        curA = Mix(curA, Themes[themeIndex].A, 0.1f);
-        curB = Mix(curB, Themes[themeIndex].B, 0.1f);
-
-        foreach (var p in particles)
-        {
-            p.X += p.Vx;
-            p.Y += p.Vy;
-            if (p.Y < -10 || p.X < -10 || p.X > W + 10)
-            {
-                p.X = rnd.Next(W);
-                p.Y = H + 10;
-            }
-        }
-
-        bool showName = page == 0;
-        if (nameBox.Visible != showName) nameBox.Visible = showName;
-        if (nameBox.ReadOnly != busy) nameBox.ReadOnly = busy;
-
-        Invalidate();
-    }
-
-    private void HandleClick(string id)
-    {
-        switch (id)
-        {
-            case "close": Close(); break;
-            case "min": WindowState = FormWindowState.Minimized; break;
-            case "launch": _ = PlayAsync(); break;
-            case "name": nameBox.Focus(); break;
-            case "set:close": closeAfter = !closeAfter; SaveSettings(); break;
-            default:
-                if (id.StartsWith("nav")) page = int.Parse(id[3..]);
-                else if (id.StartsWith("theme:")) { themeIndex = int.Parse(id[6..]); SaveSettings(); }
-                else if (id.StartsWith("ram:")) { ramMb = RamOptions[int.Parse(id[4..])]; SaveSettings(); }
-                break;
-        }
-    }
-
-    // ───────────────────────── мышь ─────────────────────────
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-        string? h = null;
-        for (int i = hits.Count - 1; i >= 0; i--)
-        {
-            if (hits[i].R.Contains(e.Location)) { h = hits[i].Id; break; }
-        }
-        hover = h;
-        Cursor = h != null ? Cursors.Hand : Cursors.Default;
-    }
-
-    protected override void OnMouseLeave(EventArgs e)
-    {
-        base.OnMouseLeave(e);
-        hover = null;
-    }
-
-    protected override void OnMouseDown(MouseEventArgs e)
-    {
-        base.OnMouseDown(e);
-        if (e.Button == MouseButtons.Left && hover == null && e.Y < 80)
-        {
-            ReleaseCapture();
-            SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
-        }
-    }
-
-    protected override void OnMouseClick(MouseEventArgs e)
-    {
-        base.OnMouseClick(e);
-        if (e.Button == MouseButtons.Left && hover != null) HandleClick(hover);
-    }
-
-    // ───────────────────────── рисование ─────────────────────────
-    protected override void OnPaintBackground(PaintEventArgs e) { }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-
-        hits.Clear();
-
-        DrawBackground(g);
-        DrawSidebar(g);
-        DrawWindowButtons(g);
-
-        switch (page)
-        {
-            case 0: DrawHome(g); break;
-            case 1: DrawMod(g); break;
-            default: DrawSettings(g); break;
-        }
-
-        StrokeRound(g, new RectangleF(0.5f, 0.5f, W - 1, H - 1), 18, Alpha(Color.White, 28));
-    }
-
-    private void DrawBackground(Graphics g)
-    {
-        g.Clear(Color.FromArgb(11, 11, 20));
-        float t = tick / 60f;
-
-        Blob(g, W * 0.30f + (float)Math.Sin(t * 0.5) * 90, H * 0.15f + (float)Math.Cos(t * 0.4) * 50, 380, curA, 70);
-        Blob(g, W * 0.88f + (float)Math.Cos(t * 0.35) * 70, H * 0.90f + (float)Math.Sin(t * 0.45) * 60, 420, curB, 60);
-
-        for (int i = 0; i < particles.Count; i++)
-        {
-            var a = particles[i];
-            for (int j = i + 1; j < particles.Count; j++)
-            {
-                var b = particles[j];
-                float dx = a.X - b.X, dy = a.Y - b.Y;
-                float d = (float)Math.Sqrt(dx * dx + dy * dy);
-                if (d < 120)
-                {
-                    using var pen = new Pen(Alpha(Color.White, (int)((1 - d / 120f) * 34)), 1f);
-                    g.DrawLine(pen, a.X, a.Y, b.X, b.Y);
-                }
-            }
-        }
-        foreach (var p in particles)
-        {
-            using var br = new SolidBrush(Alpha(Mix(Color.White, curA, 0.4f), p.A));
-            g.FillEllipse(br, p.X - p.R, p.Y - p.R, p.R * 2, p.R * 2);
-        }
-    }
-
-    private static void Blob(Graphics g, float cx, float cy, float r, Color c, int a)
-    {
-        using var path = new GraphicsPath();
-        path.AddEllipse(cx - r, cy - r, r * 2, r * 2);
-        using var pg = new PathGradientBrush(path)
-        {
-            CenterColor = Alpha(c, a),
-            SurroundColors = new[] { Alpha(c, 0) },
-        };
-        g.FillPath(pg, path);
-    }
-
-    private void DrawSidebar(Graphics g)
-    {
-        using (var b = new SolidBrush(Color.FromArgb(150, 8, 8, 16)))
-            g.FillRectangle(b, 0, 0, SidebarW, H);
-        using (var p = new Pen(Alpha(Color.White, 22)))
-            g.DrawLine(p, SidebarW, 0, SidebarW, H);
-
-        var logo = new RectangleF(24, 28, 44, 44);
-        Glow(g, logo, 12, curA, 1.3f);
-        using (var br = new LinearGradientBrush(logo, curA, curB, 45f))
-            FillRound(g, logo, 12, br);
-        Txt(g, "V", fLogo, Color.White, logo, StringAlignment.Center);
-        Txt(g, "THUNDERVISUAL", fBrand, Color.White, new RectangleF(78, 30, 140, 22));
-        Txt(g, "LAUNCHER", fTiny, Muted, new RectangleF(78, 50, 140, 18));
-
-        string[] names = { "Играть", "Мод", "Настройки" };
-        string[] icons = { "\uE768", "\uE71D", "\uE713" };
-        for (int i = 0; i < names.Length; i++)
-        {
-            var r = new RectangleF(16, 120 + i * 54, SidebarW - 32, 44);
-            string id = "nav" + i;
-            hits.Add((r, id));
-
-            float s = Smooth("sel" + i, page == i ? 1 : 0);
-            float hv = Smooth("hov:" + id, hover == id ? 1 : 0);
-
-            if (s > 0.01f)
-            {
-                using (var br = new LinearGradientBrush(r, Alpha(curA, (int)(70 * s)), Alpha(curB, (int)(28 * s)), 0f))
-                    FillRound(g, r, 12, br);
-                StrokeRound(g, r, 12, Alpha(curA, (int)(100 * s)));
-                FillRound(g, new RectangleF(r.X - 12, r.Y + 12, 4, 20), 2, Alpha(curA, (int)(255 * s)));
-            }
-            else if (hv > 0.01f)
-            {
-                FillRound(g, r, 12, Alpha(Color.White, (int)(12 * hv)));
-            }
-
-            var col = Mix(Muted, Color.White, Math.Max(s, hv));
-            Txt(g, icons[i], fIcon, col, new RectangleF(r.X + 12, r.Y, 30, r.Height), StringAlignment.Center);
-            Txt(g, names[i], fBodyB, col, new RectangleF(r.X + 52, r.Y, r.Width - 60, r.Height));
-        }
-
-        Txt(g, "Minecraft " + McVersion + " · Fabric", fSmall, Muted, new RectangleF(24, H - 46, 190, 20));
-    }
-
-    private void DrawWindowButtons(Graphics g)
-    {
-        WinBtn(g, "min", W - 100);
-        WinBtn(g, "close", W - 56);
-    }
-
-    private void WinBtn(Graphics g, string id, float x)
-    {
-        var r = new RectangleF(x, 14, 36, 28);
-        hits.Add((r, id));
-        float hv = Smooth("hov:" + id, hover == id ? 1 : 0);
-        bool close = id == "close";
-
-        FillRound(g, r, 8, Alpha(close ? Color.FromArgb(239, 68, 68) : Color.White, (int)(hv * (close ? 200 : 30))));
-        using var pen = new Pen(Mix(Muted, Color.White, hv), 1.6f);
-        float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
-        if (!close) g.DrawLine(pen, cx - 5, cy + 1, cx + 5, cy + 1);
-        else
-        {
-            g.DrawLine(pen, cx - 5, cy - 5, cx + 5, cy + 5);
-            g.DrawLine(pen, cx + 5, cy - 5, cx - 5, cy + 5);
-        }
-    }
-
-    // ───────────────────────── страницы ─────────────────────────
-    private void DrawHome(Graphics g)
-    {
-        float pulse = (float)(Math.Sin(tick * 0.07) + 1) / 2;
-
-        // чип статуса
-        var chip = new RectangleF(CX, 66, 190, 28);
-        FillRound(g, chip, 14, Alpha(Color.White, 12));
-        StrokeRound(g, chip, 14, Alpha(Color.White, 28));
-        var dot = busy ? Color.FromArgb(251, 191, 36) : Color.FromArgb(52, 211, 153);
-        using (var halo = new SolidBrush(Alpha(dot, (int)(40 + 50 * pulse))))
-            g.FillEllipse(halo, CX + 10, 73, 14, 14);
-        using (var core = new SolidBrush(dot))
-            g.FillEllipse(core, CX + 13, 76, 8, 8);
-        Txt(g, busy ? "ИДЁТ ЗАПУСК" : "ГОТОВ К ЗАПУСКУ", fTiny, Color.White, new RectangleF(CX + 32, 66, 150, 28));
-
-        // заголовок
-        GradTxt(g, "ThunderVisual", fTitle, new RectangleF(CX, 104, CW, 76));
-        Txt(g, "Шейдеры, свечение и плавные анимации — всё в один клик.",
-            fBody, Muted, new RectangleF(CX, 184, CW, 28));
-
-        // поле ника (сам TextBox лежит поверх этой карточки)
-        var field = new RectangleF(CX, 226, CW, 52);
-        hits.Add((field, "name"));
-        float focus = Smooth("focus", nameBox.Focused ? 1 : 0);
-        if (focus > 0.01f) Glow(g, field, 14, curA, focus * 0.8f);
-        FillRound(g, field, 14, FieldBg);
-        StrokeRound(g, field, 14, Mix(Alpha(Color.White, 34), curA, focus), 1f + focus);
-        Txt(g, "НИК В ИГРЕ", fTiny, Muted, new RectangleF(field.X + 18, field.Y + 6, 200, 16));
-
-        // карточки
-        var stats = new[]
-        {
-            ("MINECRAFT", McVersion),
-            ("ЗАГРУЗЧИК", "Fabric"),
-            ("ПАМЯТЬ", $"{ramMb / 1024} ГБ"),
-        };
-        float cw = (CW - 32) / 3;
-        for (int i = 0; i < stats.Length; i++)
-        {
-            var r = new RectangleF(CX + i * (cw + 16), 292, cw, 64);
-            Card(g, r, 16, 0);
-            Txt(g, stats[i].Item1, fTiny, Muted, new RectangleF(r.X + 18, r.Y + 10, r.Width - 36, 16));
-            Txt(g, stats[i].Item2, fStat, Color.White, new RectangleF(r.X + 18, r.Y + 26, r.Width - 36, 30));
-        }
-
-        // кнопка запуска
-        var btn = new RectangleF(CX, 374, CW, 66);
-        hits.Add((btn, "launch"));
-        float hv = Smooth("hov:launch", hover == "launch" && !busy ? 1 : 0);
-
-        Glow(g, btn, 20, curA, busy ? 1.4f : 2.2f + pulse * 1.6f + hv * 1.5f);
-
-        using (var clip = Round(btn, 20))
-        {
-            if (!busy)
-            {
-                using (var br = new LinearGradientBrush(btn, Mix(curA, Color.White, hv * 0.15f), curB, 0f))
-                    FillRound(g, btn, 20, br);
-
-                g.SetClip(clip, CombineMode.Replace);
-                float sx = btn.X - 200 + (tick * 5 % (btn.Width + 400));
-                using (var shine = new SolidBrush(Alpha(Color.White, 28)))
-                    g.FillPolygon(shine, new[]
-                    {
-                        new PointF(sx, btn.Bottom), new PointF(sx + 60, btn.Bottom),
-                        new PointF(sx + 120, btn.Y), new PointF(sx + 60, btn.Y),
-                    });
-                g.ResetClip();
-            }
-            else
-            {
-                // идёт загрузка: бегущая световая полоса
-                FillRound(g, btn, 20, Alpha(Color.White, 14));
-                g.SetClip(clip, CombineMode.Replace);
-                float bw = 260;
-                float bx = btn.X - bw + (tick * 6 % (btn.Width + bw));
-                var left = new RectangleF(bx, btn.Y, bw / 2, btn.Height);
-                var right = new RectangleF(bx + bw / 2, btn.Y, bw / 2, btn.Height);
-                using (var b1 = new LinearGradientBrush(left, Alpha(curA, 0), Alpha(curA, 200), 0f))
-                    g.FillRectangle(b1, left);
-                using (var b2 = new LinearGradientBrush(right, Alpha(curB, 200), Alpha(curB, 0), 0f))
-                    g.FillRectangle(b2, right);
-                g.ResetClip();
-            }
-        }
-
-        if (!busy)
-        {
-            const string label = "ИГРАТЬ";
-            float tw = g.MeasureString(label, fBtn).Width;
-            float startX = btn.X + (btn.Width - (tw + 34)) / 2;
-            float cy = btn.Y + btn.Height / 2;
-            using (var tri = new SolidBrush(Color.White))
-                g.FillPolygon(tri, new[] { new PointF(startX, cy - 9), new PointF(startX + 16, cy), new PointF(startX, cy + 9) });
-            Txt(g, label, fBtn, Color.White, new RectangleF(startX + 28, btn.Y, tw + 10, btn.Height));
-        }
-        else
-        {
-            Txt(g, "ЗАПУСК…", fBtn, Color.White, btn, StringAlignment.Center);
-        }
-
-        string hint = status.Length > 0 ? status : "Мод и Fabric API скачаются сами. Первый запуск может занять несколько минут.";
-        Txt(g, hint, fBody, statusIsError ? ErrorRed : Muted, new RectangleF(CX, 452, CW, 28));
-    }
-
-    private void DrawMod(Graphics g)
-    {
-        Header(g, "Возможности мода", "В игре меню открывается на Right Shift: ЛКМ включает функцию, ПКМ открывает её настройки.");
-
-        float cardW = (CW - 16) / 2;
-        for (int i = 0; i < ModFeatures.Length; i++)
-        {
-            int col = i % 2, row = i / 2;
-            var r = new RectangleF(CX + col * (cardW + 16), 150 + row * 82, cardW, 70);
-            string id = "feat:" + i;
-            hits.Add((r, id));
-
-            float hv = Smooth("hov:" + id, hover == id ? 1 : 0);
-            Card(g, r, 16, hv);
-
-            var ico = new RectangleF(r.X + 16, r.Y + 15, 40, 40);
-            using (var br = new LinearGradientBrush(ico, curA, curB, 45f))
-                FillRound(g, ico, 12, br);
-            Txt(g, ModFeatures[i].Name[..1], fBodyB, Color.White, ico, StringAlignment.Center);
-
-            Txt(g, ModFeatures[i].Name, fBodyB, Color.White, new RectangleF(r.X + 70, r.Y + 14, r.Width - 84, 24));
-            Txt(g, ModFeatures[i].Desc, fSmall, Muted, new RectangleF(r.X + 70, r.Y + 38, r.Width - 84, 20));
-        }
-    }
-
-    private void DrawSettings(Graphics g)
-    {
-        Header(g, "Настройки", "Цвета и память игры сохраняются автоматически.");
-
-        Txt(g, "ЦВЕТОВАЯ ТЕМА", fTiny, Muted, new RectangleF(CX, 146, 200, 18));
-        float sw = (CW - 48) / 4;
-        for (int i = 0; i < Themes.Length; i++)
-        {
-            var r = new RectangleF(CX + i * (sw + 16), 172, sw, 92);
-            string id = "theme:" + i;
-            hits.Add((r, id));
-
-            float hv = Smooth("hov:" + id, hover == id ? 1 : 0);
-            float sel = Smooth("tsel" + i, themeIndex == i ? 1 : 0);
-
-            if (sel > 0.01f) Glow(g, r, 16, Themes[i].A, sel * 1.2f);
-            Card(g, r, 16, hv);
-            if (sel > 0.01f) StrokeRound(g, r, 16, Alpha(Themes[i].A, (int)(200 * sel)), 2f);
-
-            var bar = new RectangleF(r.X + 14, r.Y + 14, r.Width - 28, 30);
-            using (var br = new LinearGradientBrush(bar, Themes[i].A, Themes[i].B, 0f))
-                FillRound(g, bar, 10, br);
-            Txt(g, Themes[i].Name, fBodyB, Color.White, new RectangleF(r.X + 14, r.Y + 52, r.Width - 28, 28));
-        }
-
-        Txt(g, "ПАМЯТЬ ИГРЫ", fTiny, Muted, new RectangleF(CX, 284, 200, 18));
-        for (int i = 0; i < RamOptions.Length; i++)
-        {
-            var r = new RectangleF(CX + i * (sw + 16), 308, sw, 52);
-            string id = "ram:" + i;
-            hits.Add((r, id));
-
-            float hv = Smooth("hov:" + id, hover == id ? 1 : 0);
-            float sel = Smooth("rsel" + i, ramMb == RamOptions[i] ? 1 : 0);
-
-            Card(g, r, 14, hv);
-            if (sel > 0.01f)
-            {
-                using (var br = new LinearGradientBrush(r, Alpha(curA, (int)(70 * sel)), Alpha(curB, (int)(35 * sel)), 0f))
-                    FillRound(g, r, 14, br);
-                StrokeRound(g, r, 14, Alpha(curA, (int)(200 * sel)), 1.5f);
-            }
-            Txt(g, $"{RamOptions[i] / 1024} ГБ", fBodyB, Color.White, r, StringAlignment.Center);
-        }
-
-        Txt(g, "ПОВЕДЕНИЕ", fTiny, Muted, new RectangleF(CX, 380, 200, 18));
-        Row(g, "set:close", 404, "Закрывать лаунчер после запуска", "Окно исчезнет через пару секунд после старта игры", closeAfter);
-    }
-
-    private void Row(Graphics g, string id, float y, string title, string desc, bool on)
-    {
-        var r = new RectangleF(CX, y, CW, 64);
-        hits.Add((r, id));
-        float hv = Smooth("hov:" + id, hover == id ? 1 : 0);
-        Card(g, r, 16, hv);
-        Txt(g, title, fBodyB, Color.White, new RectangleF(r.X + 20, r.Y + 10, r.Width - 120, 24));
-        Txt(g, desc, fSmall, Muted, new RectangleF(r.X + 20, r.Y + 34, r.Width - 120, 20));
-        Toggle(g, new RectangleF(r.Right - 66, r.Y + 20, 46, 24), id, on);
-    }
-
-    private void Header(Graphics g, string title, string sub)
-    {
-        Txt(g, title, fH1, Color.White, new RectangleF(CX, 60, CW, 44));
-        Txt(g, sub, fBody, Muted, new RectangleF(CX, 104, CW, 24));
-    }
-
-    // ───────────────────────── виджеты ─────────────────────────
-    private void Card(Graphics g, RectangleF r, float rad, float hv)
-    {
-        FillRound(g, r, rad, Alpha(Color.White, (int)(10 + 10 * hv)));
-        StrokeRound(g, r, rad, Alpha(Color.White, (int)(22 + 22 * hv)));
-    }
-
-    private float Toggle(Graphics g, RectangleF r, string key, bool on)
-    {
-        float v = Smooth("tg:" + key, on ? 1 : 0, 0.22f);
-        if (v > 0.01f) Glow(g, r, 12, curA, v * 0.9f);
-        FillRound(g, r, 12, Mix(Color.FromArgb(70, 255, 255, 255), curA, v));
-        float kx = r.X + 3 + v * (r.Width - 6 - 18);
-        using var br = new SolidBrush(Color.White);
-        g.FillEllipse(br, kx, r.Y + 3, 18, 18);
-        return v;
-    }
-
-    private static void Glow(Graphics g, RectangleF r, float rad, Color c, float strength)
-    {
-        for (int i = 6; i >= 1; i--)
-        {
-            var rr = RectangleF.Inflate(r, i * 3, i * 3);
-            FillRound(g, rr, rad + i * 3, Alpha(c, (int)(strength * 7)));
-        }
-    }
-
-    // ───────────────────────── помощники ─────────────────────────
-    private float Smooth(string key, float target, float speed = 0.16f)
-    {
-        anim.TryGetValue(key, out var v);
-        v += (target - v) * speed;
-        if (Math.Abs(target - v) < 0.002f) v = target;
-        anim[key] = v;
-        return v;
-    }
-
-    private static Color Alpha(Color c, int a) => Color.FromArgb(Math.Clamp(a, 0, 255), c);
-
-    private static Color Mix(Color a, Color b, float t) => Color.FromArgb(
-        Math.Clamp((int)Math.Round(a.A + (b.A - a.A) * t), 0, 255),
-        Math.Clamp((int)Math.Round(a.R + (b.R - a.R) * t), 0, 255),
-        Math.Clamp((int)Math.Round(a.G + (b.G - a.G) * t), 0, 255),
-        Math.Clamp((int)Math.Round(a.B + (b.B - a.B) * t), 0, 255));
-
-    private static GraphicsPath Round(RectangleF r, float rad)
-    {
-        rad = Math.Max(0.01f, Math.Min(rad, Math.Min(r.Width, r.Height) / 2));
-        float d = rad * 2;
-        var p = new GraphicsPath();
-        p.AddArc(r.X, r.Y, d, d, 180, 90);
-        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        p.CloseFigure();
-        return p;
-    }
-
-    private static void FillRound(Graphics g, RectangleF r, float rad, Brush b)
-    {
-        using var p = Round(r, rad);
-        g.FillPath(b, p);
-    }
-
-    private static void FillRound(Graphics g, RectangleF r, float rad, Color c)
-    {
-        using var b = new SolidBrush(c);
-        FillRound(g, r, rad, b);
-    }
-
-    private static void StrokeRound(Graphics g, RectangleF r, float rad, Color c, float w = 1f)
-    {
-        using var p = Round(r, rad);
-        using var pen = new Pen(c, w);
-        g.DrawPath(pen, p);
-    }
-
-    private static void Txt(Graphics g, string s, Font f, Color c, RectangleF r,
-        StringAlignment h = StringAlignment.Near, StringAlignment v = StringAlignment.Center, bool wrap = false)
-    {
-        using var br = new SolidBrush(c);
-        using var sf = new StringFormat(wrap ? (StringFormatFlags)0 : StringFormatFlags.NoWrap)
-        {
-            Alignment = h,
-            LineAlignment = v,
-            Trimming = StringTrimming.EllipsisCharacter,
-        };
-        g.DrawString(s, f, br, r, sf);
-    }
-
-    private void GradTxt(Graphics g, string s, Font f, RectangleF r)
-    {
-        var size = g.MeasureString(s, f);
-        var gr = new RectangleF(r.X, r.Y, Math.Max(1, size.Width), r.Height);
-        using var br = new LinearGradientBrush(gr, curA, curB, 0f);
-        using var sf = new StringFormat(StringFormatFlags.NoWrap) { LineAlignment = StringAlignment.Center };
-        g.DrawString(s, f, br, r, sf);
     }
 }
 // END OF FILE
