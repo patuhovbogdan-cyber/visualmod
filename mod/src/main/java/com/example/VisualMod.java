@@ -62,7 +62,7 @@ import java.util.function.BooleanSupplier;
 /**
  * Thunder Visual — визуальный мод с боковым меню в стиле лаунчера,
  * значком молнии, поиском, частицами, карточками модулей и обновлённым HUD.
- * Меню: Правый Shift. Бинды: Правый Ctrl.
+ * Меню: Правый Shift. Бинды: Левый Ctrl.
  */
 public class VisualMod implements ClientModInitializer {
     public static final String MOD_NAME = "Thunder Visual";
@@ -580,13 +580,23 @@ public class VisualMod implements ClientModInitializer {
     // ------------------------------------------------------------------ клавиши для биндов
 
     private static boolean isSafeKeyCode(int key) {
-        return key == MOUSE_M3 || (key >= 32 && key <= MAX_SAFE_KEY);
+        if (key == MOUSE_M3) return true;
+        if (key <= 0 || key > 348) return false;
+        try {
+            InputConstants.Key k = InputConstants.Type.KEYSYM.getOrCreate(key);
+            return k != null && k != InputConstants.UNKNOWN;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static boolean rawKeyDown(Minecraft mc, int key) {
         if (mc == null || !isSafeKeyCode(key)) return false;
         if (key == MOUSE_M3) return isMiddleDown(mc);
         try {
+            InputConstants.Key inputKey = InputConstants.Type.KEYSYM.getOrCreate(key);
+            if (inputKey == InputConstants.UNKNOWN) return false;
+
             if (!isKeyDownResolved) {
                 isKeyDownResolved = true;
                 for (Method m : InputConstants.class.getMethods()) {
@@ -602,6 +612,10 @@ public class VisualMod implements ClientModInitializer {
             if (isKeyDownMethod == null) return false;
             Object win = mc.getWindow();
             if (win == null) return false;
+
+            int code = inputKey.getValue();
+            if (code < 0) return false;
+
             if (isKeyDownNeedsHandle) {
                 if (windowHandleCache == 0L) {
                     for (String n : new String[] {"handle", "getWindow", "window", "address"}) {
@@ -616,9 +630,9 @@ public class VisualMod implements ClientModInitializer {
                     }
                 }
                 if (windowHandleCache == 0L) return false;
-                return (Boolean) isKeyDownMethod.invoke(null, windowHandleCache, key);
+                return (Boolean) isKeyDownMethod.invoke(null, windowHandleCache, code);
             }
-            return (Boolean) isKeyDownMethod.invoke(null, win, key);
+            return (Boolean) isKeyDownMethod.invoke(null, win, code);
         } catch (Throwable ignored) {
             return false;
         }
@@ -685,7 +699,7 @@ public class VisualMod implements ClientModInitializer {
             return;
         }
         for (int k = 32; k <= MAX_SAFE_KEY; k++) {
-            if (k == 256 || k == 261 || k == 259) continue;
+            if (k == 256 || k == 261 || k == 259 || !isSafeKeyCode(k)) continue;
             if (rawKeyDown(mc, k)) {
                 binds.put(capturingId, k);
                 saveBinds();
@@ -2867,7 +2881,7 @@ public class VisualMod implements ClientModInitializer {
                 "Быстрый свап тотема и сферы в левую руку",
                 itemSwap, VisualMod::toggleItemSwap, "swap"), "swap");
 
-            addIfMatches(entries, new ToggleEntry("Keybinds (R-Ctrl)",
+            addIfMatches(entries, new ToggleEntry("Keybinds (L-Ctrl)",
                 "Настройка горячих клавиш для всех функций",
                 false, VisualMod::openBinds, "binds"), "binds");
             addIfMatches(entries, new ToggleEntry("Edit HUD Layout",
@@ -3136,7 +3150,7 @@ public class VisualMod implements ClientModInitializer {
             boolean recentMsg = !hasSearch && category == 4 && System.currentTimeMillis() - cfgMsgAt < 3000L;
             String footer = recentMsg
                 ? cfgMsg
-                : MOD_NAME + "  |  LMB: toggle   RMB: options   Wheel: scroll   R-Ctrl: binds";
+                : MOD_NAME + "  |  LMB: toggle   RMB: options   Wheel: scroll   L-Ctrl: binds";
             drawText(g, font, fitText(font, footer, contentW - 4), contentX + 2, py + panelH - 13,
                 recentMsg ? GREEN : GRAY, false);
 
@@ -3342,7 +3356,7 @@ public class VisualMod implements ClientModInitializer {
             }
 
             if (hint && ry >= clipTop && ry + 9 <= clipBot) {
-                drawText(g, font, "Configure key in Keybinds (R-Ctrl)", px + 10, ry + 3, GRAY, false);
+                drawText(g, font, "Configure key in Keybinds (L-Ctrl)", px + 10, ry + 3, GRAY, false);
             }
         }
 
