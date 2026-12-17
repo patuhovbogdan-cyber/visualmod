@@ -78,7 +78,7 @@ public class VisualMod implements ClientModInitializer {
     private static final int RED = 0xFFF87171;
 
     private static final int MOUSE_M3 = 1000;
-    private static final int MAX_SAFE_KEY = 342;
+    private static final int MAX_SAFE_KEY = 346;
 
     private static final String[] PALETTE_NAMES = {"Thunder", "Sunset", "Ocean", "Emerald", "Crimson", "Ice"};
     private static final int[][] PALETTES = {
@@ -341,7 +341,7 @@ public class VisualMod implements ClientModInitializer {
         bindsKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.thundervisual.binds", InputConstants.KEY_RCONTROL, category));
         pearlKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.thundervisual.click_pearl", InputConstants.UNKNOWN.getValue(), category));
+            new KeyMapping("key.thundervisual.click_pearl", 0, category));
 
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
@@ -419,9 +419,6 @@ public class VisualMod implements ClientModInitializer {
         return text.substring(0, end) + dots;
     }
 
-    /**
-     * Значок молнии (размер ~11x12 px).
-     */
     private static void drawLightningIcon(GuiGraphicsExtractor g, int x, int y, int color) {
         g.fill(x + 5, y + 1, x + 9, y + 2, color);
         g.fill(x + 4, y + 2, x + 8, y + 3, color);
@@ -579,28 +576,15 @@ public class VisualMod implements ClientModInitializer {
 
     // ------------------------------------------------------------------ клавиши для биндов
 
-    private static InputConstants.Type keyboardType() {
-        return InputConstants.UNKNOWN.getType();
-    }
-
     private static boolean isSafeKeyCode(int key) {
         if (key == MOUSE_M3) return true;
-        if (key <= 0 || key > 348) return false;
-        try {
-            InputConstants.Key k = keyboardType().getOrCreate(key);
-            return k != null && k != InputConstants.UNKNOWN;
-        } catch (Throwable ignored) {
-            return false;
-        }
+        return key >= 32 && key <= MAX_SAFE_KEY;
     }
 
     private static boolean rawKeyDown(Minecraft mc, int key) {
         if (mc == null || !isSafeKeyCode(key)) return false;
         if (key == MOUSE_M3) return isMiddleDown(mc);
         try {
-            InputConstants.Key inputKey = keyboardType().getOrCreate(key);
-            if (inputKey == InputConstants.UNKNOWN) return false;
-
             if (!isKeyDownResolved) {
                 isKeyDownResolved = true;
                 for (Method m : InputConstants.class.getMethods()) {
@@ -617,9 +601,6 @@ public class VisualMod implements ClientModInitializer {
             Object win = mc.getWindow();
             if (win == null) return false;
 
-            int code = inputKey.getValue();
-            if (code < 0) return false;
-
             if (isKeyDownNeedsHandle) {
                 if (windowHandleCache == 0L) {
                     for (String n : new String[] {"handle", "getWindow", "window", "address"}) {
@@ -634,9 +615,9 @@ public class VisualMod implements ClientModInitializer {
                     }
                 }
                 if (windowHandleCache == 0L) return false;
-                return (Boolean) isKeyDownMethod.invoke(null, windowHandleCache, code);
+                return (Boolean) isKeyDownMethod.invoke(null, windowHandleCache, key);
             }
-            return (Boolean) isKeyDownMethod.invoke(null, win, code);
+            return (Boolean) isKeyDownMethod.invoke(null, win, key);
         } catch (Throwable ignored) {
             return false;
         }
