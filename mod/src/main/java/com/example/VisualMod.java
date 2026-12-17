@@ -13,6 +13,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -31,7 +33,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
-import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL20;
 
@@ -39,6 +40,7 @@ import java.awt.Desktop;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -55,6 +57,10 @@ import java.util.Properties;
 public class VisualMod implements ClientModInitializer {
 
     public static final String MOD_ID = "visualmod";
+
+    private static final int KEY_ESCAPE = 256;
+    private static final int KEY_BACKSPACE = 259;
+    private static final int KEY_RSHIFT = 344;
 
     // --- Темы / цвета клиента ---
     public enum ClientTheme {
@@ -153,7 +159,7 @@ public class VisualMod implements ClientModInitializer {
     public static boolean sprintAssist = true;
     public static boolean safeWalk = false;
     public static boolean autoStepJump = false;
-    public static double moveBoost = 1.04; // аккуратный множитель горизонтальной скорости (1.00 .. 1.18)
+    public static double moveBoost = 1.04;
 
     // --- Visuals & Shaders ---
     public static boolean shaderEnabled = true;
@@ -205,6 +211,142 @@ public class VisualMod implements ClientModInitializer {
             Identifier.fromNamespaceAndPath(MOD_ID, "hud_layer"),
             this::renderHudLayer
         );
+    }
+
+    // --- Помощники экрана, мыши и анимации ---
+
+    private static Object[] screenHolders(Minecraft mc) {
+        Object gui = null;
+        try {
+            gui = Minecraft.class.getField("gui").get(mc);
+        } catch (Throwable ignored) {
+        }
+        return gui != null ? new Object[] {gui, mc} : new Object[] {mc};
+    }
+
+    private static Object getCurrentScreen(Minecraft mc) {
+        for (Object holder : screenHolders(mc)) {
+            try {
+                for (String name : new String[] {"screen", "currentScreen"}) {
+                    try {
+                        Method m = holder.getClass().getMethod(name);
+                        if (m.getParameterCount() == 0) {
+                            return m.invoke(holder);
+                        }
+                    } catch (NoSuchMethodException ignored) {
+                    }
+                }
+                for (Field f : holder.getClass().getFields()) {
+                    if (Screen.class.isAssignableFrom(f.getType())) {
+                        return f.get(holder);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static boolean openScreen(Minecraft mc, Screen screen) {
+        for (Object holder : screenHolders(mc)) {
+            for (Method m : holder.getClass().getMethods()) {
+                if (m.getName().equals("setScreen") && m.getParameterCount() == 1
+                    && m.getParameterTypes()[0].isAssignableFrom(screen.getClass())) {
+                    try {
+                        m.invoke(holder, screen);
+                        return true;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean mouseFlag(Minecraft mc, String methodName) {
+        try {
+            Object mh;
+            try {
+                mh = Minecraft.class.getField("mouseHandler").get(mc);
+            } catch (NoSuchFieldException e) {
+                mh = Minecraft.class.getMethod("mouseHandler").invoke(mc);
+            }
+            if (mh == null) return false;
+            Method m = mh.getClass().getMethod(methodName);
+            return (Boolean) m.invoke(mh);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean isMiddleDown(Minecraft mc) {
+        return mouseFlag(mc, "isMiddlePressed");
+    }
+
+    private static void swingHand(LocalPlayer player, InteractionHand hand) {
+        for (Method m : LivingEntity.class.getMethods()) {
+            if (!m.getName().equals("swing")) continue;
+            Class<?>[] pt = m.getParameterTypes();
+            if (pt.length == 1 && pt[0].isAssignableFrom(InteractionHand.class)) {
+                try {
+                    m.invoke(player, hand);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            } else if (pt.length == 3 && pt[0].isAssignableFrom(InteractionHand.class) && pt[2] == boolean.class) {
+                Object[] enumConsts = pt[1].isEnum() ? pt[1].getEnumConstants() : null;
+                Object anim = (enumConsts != null && enumConsts.length > 0) ? enumConsts[0] : null;
+                try {
+                    m.invoke(player, hand, anim, true);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static int extractKeyCode(KeyEvent event) {
+        if (event == null) return -1;
+        for (String name : new String[] {"keyCode", "key", "code"}) {
+            try {
+                Method m = event.getClass().getMethod(name);
+                if (m.getParameterCount() == 0 && m.getReturnType() == int.class) {
+                    return (Integer) m.invoke(event);
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Field f = event.getClass().getField(name);
+                if (f.getType() == int.class) {
+                    return f.getInt(event);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private static char extractChar(CharacterEvent event) {
+        if (event == null) return 0;
+        for (String name : new String[] {"codepoint", "codePoint", "character", "ch"}) {
+            try {
+                Method m = event.getClass().getMethod(name);
+                if (m.getParameterCount() == 0) {
+                    Object val = m.invoke(event);
+                    if (val instanceof Character c) return c;
+                    if (val instanceof Integer i) return (char) i.intValue();
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Field f = event.getClass().getField(name);
+                Object val = f.get(event);
+                if (val instanceof Character c) return c;
+                if (val instanceof Integer i) return (char) i.intValue();
+            } catch (Throwable ignored) {
+            }
+        }
+        return 0;
     }
 
     // --- Файлы, папка клиента и CFG ---
@@ -372,7 +514,6 @@ public class VisualMod implements ClientModInitializer {
             widgetPos.put(id, new int[] {x, y});
         }
 
-        // Принудительно перекомпилируем шейдер при смене CFG
         glShaderCompiled = false;
         glShaderFailed = false;
     }
@@ -434,8 +575,8 @@ public class VisualMod implements ClientModInitializer {
 
     private void onClientTick(Minecraft mc) {
         while (menuKey.consumeClick()) {
-            if (mc.player != null && mc.screen == null) {
-                mc.setScreen(new MainMenuScreen());
+            if (mc.player != null && getCurrentScreen(mc) == null) {
+                openScreen(mc, new MainMenuScreen());
             }
         }
 
@@ -475,7 +616,6 @@ public class VisualMod implements ClientModInitializer {
             player.setSprinting(true);
         }
 
-        // Safe Walk: придерживает движение у края блока, если не зажаты Shift/Space
         if (safeWalk && player.onGround() && !player.isCrouching() && !mc.options.keyJump.isDown() && moving) {
             Vec3 vel = player.getDeltaMovement();
             double nextX = player.getX() + vel.x * 1.4;
@@ -487,12 +627,10 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        // Auto Step / Jump на одиночных блоках/ступенях
         if (autoStepJump && player.onGround() && moving && !mc.options.keyJump.isDown() && player.horizontalCollision) {
             player.jumpFromGround();
         }
 
-        // Аккуратная прибавка к горизонтальной скорости без телепортов
         if (moveBoost > 1.001 && moving && player.onGround() && !player.isCrouching()) {
             Vec3 vel = player.getDeltaMovement();
             double horizSq = vel.x * vel.x + vel.z * vel.z;
@@ -505,7 +643,6 @@ public class VisualMod implements ClientModInitializer {
     // --- Бой и утилиты (Combat) ---
 
     private void tickCombat(Minecraft mc, LocalPlayer player) {
-        // Восстановление слота после Click Pearl
         if (pearlPhase == 1) {
             pearlWaitTicks--;
             if (pearlWaitTicks <= 0) {
@@ -517,7 +654,6 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        // Восстановление слота после авто-слома щита
         if (triggerRestoreTicks > 0) {
             triggerRestoreTicks--;
             if (triggerRestoreTicks == 0 && triggerRestoreSlot >= 0) {
@@ -526,13 +662,12 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        // Кнопка или средняя кнопка мыши для Click Pearl
         boolean pearlTriggered = false;
         while (pearlKey.consumeClick()) {
             pearlTriggered = true;
         }
-        boolean midDown = GLFW.glfwGetMouseButton(mc.getWindow().handle(), GLFW.GLFW_MOUSE_BUTTON_MIDDLE) == GLFW.GLFW_PRESS;
-        if (clickPearl && mc.screen == null && midDown && !middleWasDown) {
+        boolean midDown = isMiddleDown(mc);
+        if (clickPearl && getCurrentScreen(mc) == null && midDown && !middleWasDown) {
             pearlTriggered = true;
         }
         middleWasDown = midDown;
@@ -541,18 +676,16 @@ public class VisualMod implements ClientModInitializer {
             throwEnderPearl(mc, player);
         }
 
-        // Поиск цели для TriggerBot и визуализации
         LivingEntity target = findTarget(mc, player, Math.max(triggerRange, 4.5));
         currentTarget = target;
 
-        if (!triggerBot || mc.gameMode == null || mc.screen != null || target == null) {
+        if (!triggerBot || mc.gameMode == null || getCurrentScreen(mc) != null || target == null) {
             return;
         }
         if (player.distanceTo(target) > triggerRange) {
             return;
         }
 
-        // Авто-слом щита топором при TriggerBot или Shield Breaker
         if ((triggerAutoShield || shieldBreaker) && target.isBlocking()) {
             int axeSlot = findAxeSlot(player);
             int curSlot = getHotbarSlot(player);
@@ -582,7 +715,7 @@ public class VisualMod implements ClientModInitializer {
 
         lastAttackMs = System.currentTimeMillis();
         mc.gameMode.attack(player, target);
-        player.swing(InteractionHand.MAIN_HAND);
+        swingHand(player, InteractionHand.MAIN_HAND);
     }
 
     public static boolean isCritReady(LocalPlayer p) {
@@ -803,7 +936,6 @@ public class VisualMod implements ClientModInitializer {
             int locMode = GL20.glGetUniformLocation(glProgram, "uMode");
             if (locMode >= 0) GL20.glUniform1i(locMode, shaderPreset.modeId);
 
-            // Рисуем полноэкранный квад через immediate vertex array (атрибут 0)
             float[] quad = {
                 -1f, -1f,
                  1f, -1f,
@@ -925,7 +1057,6 @@ public class VisualMod implements ClientModInitializer {
         int muted = 0xFF94A3B8;
         boolean shadow = !cleanPrintText;
 
-        // 1. Статус
         int[] pStatus = widgetPos.get(HudWidgetId.STATUS);
         String timeStr = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"));
         String statusText = String.format(Locale.ROOT, "%d fps  ·  %s  ·  cfg: %s", mc.getFps(), timeStr, activeCfg);
@@ -933,7 +1064,6 @@ public class VisualMod implements ClientModInitializer {
         drawPrintCard(g, pStatus[0], pStatus[1], wStatus, 24, bg, line, accent);
         g.text(font, statusText, pStatus[0] + 10, pStatus[1] + 8, fg, shadow);
 
-        // 2. Активные модули
         int[] pMods = widgetPos.get(HudWidgetId.MODULES);
         List<String> mods = collectActiveModules();
         int hMods = 22 + Math.max(1, mods.size()) * 13;
@@ -949,7 +1079,6 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        // 3. Combat / Target info
         int[] pCombat = widgetPos.get(HudWidgetId.COMBAT_HUD);
         drawPrintCard(g, pCombat[0], pCombat[1], 164, 46, bg, line, accent);
         g.text(font, "COMBAT", pCombat[0] + 10, pCombat[1] + 7, accent, shadow);
@@ -961,7 +1090,6 @@ public class VisualMod implements ClientModInitializer {
         g.text(font, String.format(Locale.ROOT, "Range %.1f · %s", triggerRange, critState),
             pCombat[0] + 10, pCombat[1] + 32, muted, shadow);
 
-        // 4. Shader / Visuals info
         int[] pShader = widgetPos.get(HudWidgetId.SHADER_HUD);
         drawPrintCard(g, pShader[0], pShader[1], 164, 46, bg, line, accent);
         g.text(font, "SHADER FX", pShader[0] + 10, pShader[1] + 7, accent, shadow);
@@ -970,7 +1098,6 @@ public class VisualMod implements ClientModInitializer {
         g.text(font, String.format(Locale.ROOT, "I %.2f · G %.1f · V %.2f", shaderIntensity, shaderGlow, shaderVignette),
             pShader[0] + 10, pShader[1] + 32, muted, shadow);
 
-        // Индикатор цели в центре экрана (не-пиксельная метка)
         if (targetRingVisual && currentTarget != null) {
             int cx = mc.getWindow().getGuiScaledWidth() / 2;
             int cy = mc.getWindow().getGuiScaledHeight() / 2;
@@ -980,7 +1107,6 @@ public class VisualMod implements ClientModInitializer {
             g.fill(cx - 1, cy + 5, cx + 1, cy + 10, accent);
         }
 
-        // Подсветка рамок виджетов при включённом перемещении HUD
         if (hudMoveMode) {
             for (Map.Entry<HudWidgetId, int[]> e : widgetPos.entrySet()) {
                 int[] pos = e.getValue();
@@ -1047,7 +1173,6 @@ public class VisualMod implements ClientModInitializer {
             g.fill(0, 0, width, height, 0x8A05080F);
             drawPrintCard(g, px, py, pw, ph, 0xF50C1018, 0x35FFFFFF, accent);
 
-            // Боковая панель
             g.fill(px, py, px + sideW, py + ph, 0xFA121722);
             g.fill(px + sideW, py, px + sideW + 1, py + ph, 0x26FFFFFF);
 
@@ -1065,7 +1190,6 @@ public class VisualMod implements ClientModInitializer {
                 ny += 32;
             }
 
-            // Правая область
             int cx = px + sideW + 18;
             int cy = py + 16;
             int cw = pw - sideW - 34;
@@ -1148,7 +1272,6 @@ public class VisualMod implements ClientModInitializer {
                 }
             }
 
-            // Визуальные рамки виджетов HUD для перетаскивания прямо в меню
             if (hudMoveMode) {
                 for (Map.Entry<HudWidgetId, int[]> e : widgetPos.entrySet()) {
                     int[] pos = e.getValue();
@@ -1329,27 +1452,29 @@ public class VisualMod implements ClientModInitializer {
         }
 
         @Override
-        public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-            if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_RIGHT_SHIFT) {
+        public boolean keyPressed(KeyEvent event) {
+            int code = extractKeyCode(event);
+            if (code == KEY_ESCAPE || code == KEY_RSHIFT) {
                 onClose();
                 return true;
             }
-            if (section == Section.SETTINGS && keyCode == GLFW.GLFW_KEY_BACKSPACE && !cfgNameBuffer.isEmpty()) {
+            if (section == Section.SETTINGS && code == KEY_BACKSPACE && !cfgNameBuffer.isEmpty()) {
                 cfgNameBuffer = cfgNameBuffer.substring(0, cfgNameBuffer.length() - 1);
                 return true;
             }
-            return super.keyPressed(keyCode, scanCode, modifiers);
+            return super.keyPressed(event);
         }
 
         @Override
-        public boolean charTyped(char codePoint, int modifiers) {
-            if (section == Section.SETTINGS && cfgNameBuffer.length() < 24) {
+        public boolean charTyped(CharacterEvent event) {
+            char codePoint = extractChar(event);
+            if (codePoint != 0 && section == Section.SETTINGS && cfgNameBuffer.length() < 24) {
                 if (Character.isLetterOrDigit(codePoint) || codePoint == '_' || codePoint == '-') {
                     cfgNameBuffer += codePoint;
                     return true;
                 }
             }
-            return super.charTyped(codePoint, modifiers);
+            return super.charTyped(event);
         }
 
         private static boolean in(double mx, double my, int x, int y, int w, int h) {
