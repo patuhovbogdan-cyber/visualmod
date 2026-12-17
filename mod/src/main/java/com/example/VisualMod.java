@@ -37,7 +37,6 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.lwjgl.BufferUtils;
-import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL20;
 
@@ -51,7 +50,11 @@ import java.nio.FloatBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -86,7 +89,10 @@ public class VisualMod implements ClientModInitializer {
     private static final int YELLOW = 0xFFFACC15;
     private static final int RED = 0xFFF87171;
 
-    private static final int MOUSE_M3 = 1000; // псевдо-код колёсика мыши в биндах
+    private static final int MOUSE_M3 = 1000;
+    private static final int GLFW_KEY_LAST = 348;
+    private static final int GLFW_PRESS = 1;
+    private static final int CONFIG_SLOTS = 6;
 
     private static final String[] PALETTE_NAMES = {"Violet", "Sunset", "Ocean", "Forest", "Crimson", "Mono"};
     private static final int[][] PALETTES = {
@@ -167,6 +173,7 @@ public class VisualMod implements ClientModInitializer {
         reg("hitbox", Setting.toggle("hitbox.3d", "3D Box", true));
         reg("hitbox", Setting.slider("hitbox.anim", "Animation", 0, 5, 2, "x"));
         reg("hitbox", Setting.toggle("hitbox.spin", "Marker Spin", false));
+
         reg("perf", Setting.slider("perf.render", "Render Distance", 4, 16, 6, " chunks"));
         reg("perf", Setting.slider("perf.sim", "Simulation Distance", 4, 12, 5, " chunks"));
         reg("perf", Setting.toggle("perf.fps", "Unlimited FPS", true));
@@ -275,7 +282,7 @@ public class VisualMod implements ClientModInitializer {
     // Click Pearl
     private static boolean middleWas = false;
     private static boolean ctrlWas = false;
-    private static int pearlPhase = 0; // 0 = ждём нажатие, 1 = ждём возврата на прежний слот
+    private static int pearlPhase = 0;
     private static int pearlRestoreSlot = -1;
     private static int pearlWait = 0;
     private static long lastPearlMsg = 0L;
@@ -288,12 +295,14 @@ public class VisualMod implements ClientModInitializer {
     private static int triggerNextDelayMs = 240;
     private static final ThreadLocalRandom RNG = ThreadLocalRandom.current();
 
-    // Бинды
+    // Бинды и GLFW-рефлексия
     private static final Map<String, Integer> binds = new LinkedHashMap<>();
     private static final Map<String, Boolean> bindDown = new HashMap<>();
     private static String capturingId = null;
     private static long captureStart = 0L;
     private static long windowHandleCache = 0L;
+    private static Method glfwGetKeyMethod = null;
+    private static boolean glfwGetKeyLooked = false;
 
     // Информация о существе под прицелом
     private static LivingEntity targetEntity = null;
@@ -317,7 +326,7 @@ public class VisualMod implements ClientModInitializer {
     // Смещения элементов HUD
     private static final Map<String, int[]> offsets = new LinkedHashMap<>();
 
-    // Реальные размеры панелей HUD (для редактора положения)
+    // Реальные размеры панелей HUD
     private static final Map<String, int[]> LIVE = new HashMap<>();
     private static final Map<String, Long> LIVE_AT = new HashMap<>();
 
@@ -344,12 +353,12 @@ public class VisualMod implements ClientModInitializer {
         boolean dirtyBinds = false;
         if (!binds.containsKey("_swapAlt")) {
             binds.put("_swapAlt", 1);
-            binds.put("swap", 342); // 342 = левый Alt
+            binds.put("swap", 342);
             dirtyBinds = true;
         }
         if (!binds.containsKey("_triggerR")) {
             binds.put("_triggerR", 1);
-            binds.put("trigger", 82); // 82 = R
+            binds.put("trigger", 82);
             dirtyBinds = true;
         }
         if (dirtyBinds) {
@@ -360,10 +369,8 @@ public class VisualMod implements ClientModInitializer {
 
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.menu", InputConstants.KEY_RSHIFT, category));
-        // 345 = Right Ctrl
         bindsKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.binds", 345, category));
-        // Клавиша по умолчанию не назначена: назначается в Настройки - Управление (можно кнопку мыши)
         pearlKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.click_pearl", -1, category));
 
@@ -503,7 +510,7 @@ public class VisualMod implements ClientModInitializer {
             src = Files.exists(f) ? Files.readString(f, StandardCharsets.UTF_8) : defaultBloomShader();
         } catch (Throwable t) {
             shaderCompileFailed = true;
-            lastShaderErr = t.getMessage();
+            lastShaderErr = String.valueOf(t.getMessage());
             return false;
         }
         String hash = idx + ":" + Integer.toHexString(src.hashCode());
@@ -566,7 +573,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void renderGlslPost(Minecraft mc) {
-        if (!glslShaders || mc.level == null || mc.player == null) return;
+        if (!glslShaders || mc.level == null || mc.player == null || mc.getWindow() == null) return;
         int w = mc.getWindow().getWidth();
         int h = mc.getWindow().getHeight();
         if (w <= 0 || h <= 0) return;
@@ -616,7 +623,7 @@ public class VisualMod implements ClientModInitializer {
             GL20.glDisableVertexAttribArray(0);
         } catch (Throwable t) {
             shaderCompileFailed = true;
-            lastShaderErr = t.getMessage();
+            lastShaderErr = String.valueOf(t.getMessage());
         } finally {
             try {
                 GL20.glUseProgram(prevProg);
@@ -689,8 +696,8 @@ public class VisualMod implements ClientModInitializer {
 
     // ------------------------------------------------------------------ экраны и мышь
 
-    /** В 26.2+ setScreen и текущий экран находятся в Minecraft.gui, раньше были в самом Minecraft. */
     private static Object[] screenHolders(Minecraft mc) {
+        if (mc == null) return new Object[0];
         Object gui = null;
         try {
             gui = Minecraft.class.getField("gui").get(mc);
@@ -723,6 +730,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static boolean openScreen(Minecraft mc, Screen screen) {
+        if (mc == null || screen == null) return false;
         for (Object holder : screenHolders(mc)) {
             for (Method m : holder.getClass().getMethods()) {
                 if (m.getName().equals("setScreen") && m.getParameterCount() == 1
@@ -738,8 +746,8 @@ public class VisualMod implements ClientModInitializer {
         return false;
     }
 
-    /** Состояние кнопки мыши через обработчик мыши игры. */
     private static boolean mouseFlag(Minecraft mc, String methodName) {
+        if (mc == null) return false;
         try {
             Object mh;
             try {
@@ -749,7 +757,7 @@ public class VisualMod implements ClientModInitializer {
             }
             if (mh == null) return false;
             Method m = mh.getClass().getMethod(methodName);
-            return (Boolean) m.invoke(mh);
+            return Boolean.TRUE.equals(m.invoke(mh));
         } catch (Throwable t) {
             return false;
         }
@@ -771,6 +779,7 @@ public class VisualMod implements ClientModInitializer {
 
     private static long getWindowHandle(Minecraft mc) {
         if (windowHandleCache != 0L) return windowHandleCache;
+        if (mc == null) return 0L;
         try {
             Object win = mc.getWindow();
             if (win == null) return 0L;
@@ -792,17 +801,36 @@ public class VisualMod implements ClientModInitializer {
         return 0L;
     }
 
+    private static Method resolveGlfwGetKey() {
+        if (glfwGetKeyLooked) return glfwGetKeyMethod;
+        glfwGetKeyLooked = true;
+        try {
+            Class<?> glfwClass = Class.forName("org.lwjgl.glfw.GLFW");
+            glfwGetKeyMethod = glfwClass.getMethod("glfwGetKey", long.class, int.class);
+        } catch (Throwable ignored) {
+            glfwGetKeyMethod = null;
+        }
+        return glfwGetKeyMethod;
+    }
+
     /** Нажата ли клавиша с кодом GLFW (или колёсико мыши, если key == MOUSE_M3). */
     private static boolean rawKeyDown(Minecraft mc, int key) {
+        if (mc == null || isLoadingWorld(mc)) return false;
         if (key == MOUSE_M3) return isMiddleDown(mc);
-        if (key < 32 || key > GLFW.GLFW_KEY_LAST) return false;
+        if (key < 32 || key > GLFW_KEY_LAST) return false;
         try {
             long handle = getWindowHandle(mc);
             if (handle == 0L) return false;
-            return GLFW.glfwGetKey(handle, key) == GLFW.GLFW_PRESS;
-        } catch (Throwable t) {
-            return false;
+            Method m = resolveGlfwGetKey();
+            if (m != null) {
+                Object res = m.invoke(null, handle, key);
+                if (res instanceof Integer code) {
+                    return code == GLFW_PRESS;
+                }
+            }
+        } catch (Throwable ignored) {
         }
+        return false;
     }
 
     private static String keyName(int k) {
@@ -849,11 +877,11 @@ public class VisualMod implements ClientModInitializer {
     private static void scanCapture(Minecraft mc) {
         if (capturingId == null) return;
         if (System.currentTimeMillis() - captureStart < 300) return;
-        if (rawKeyDown(mc, 256)) { // ESC: отмена
+        if (rawKeyDown(mc, 256)) {
             capturingId = null;
             return;
         }
-        if (rawKeyDown(mc, 261) || rawKeyDown(mc, 259)) { // Delete / Backspace: стереть
+        if (rawKeyDown(mc, 261) || rawKeyDown(mc, 259)) {
             binds.remove(capturingId);
             saveBinds();
             capturingId = null;
@@ -865,7 +893,7 @@ public class VisualMod implements ClientModInitializer {
             capturingId = null;
             return;
         }
-        for (int k = 32; k <= 348; k++) {
+        for (int k = 32; k <= GLFW_KEY_LAST; k++) {
             if (k == 256 || k == 261 || k == 259) continue;
             if (rawKeyDown(mc, k)) {
                 binds.put(capturingId, k);
@@ -901,7 +929,7 @@ public class VisualMod implements ClientModInitializer {
     private static final class Feature {
         final String id;
         final String title;
-        final BooleanSupplier state; // null для действий
+        final BooleanSupplier state;
         final Runnable action;
 
         Feature(String id, String title, BooleanSupplier state, Runnable action) {
@@ -919,7 +947,10 @@ public class VisualMod implements ClientModInitializer {
         List<Feature> l = new ArrayList<>();
         l.add(new Feature("fullbright", "Full Bright", () -> fullbright, VisualMod::toggleFullbright));
         l.add(new Feature("hand", "Custom Hand",
-            () -> Minecraft.getInstance().options.mainHand().get() == HumanoidArm.LEFT,
+            () -> {
+                Minecraft mc = Minecraft.getInstance();
+                return mc != null && mc.options != null && mc.options.mainHand().get() == HumanoidArm.LEFT;
+            },
             VisualMod::toggleCustomHand));
         l.add(new Feature("hitbox", "Hitbox Customizer", () -> hitboxCustomizer, VisualMod::toggleHitbox));
         l.add(new Feature("zoom", "Zoom", () -> zoomEnabled, VisualMod::toggleZoom));
@@ -952,11 +983,11 @@ public class VisualMod implements ClientModInitializer {
 
     private static boolean isSphere(ItemStack s) {
         if (s == null || s.isEmpty()) return false;
-        int mode = S("swap.sphere"); // 0 = по названию, 1 = голова игрока, 2 = любое из двух
+        int mode = S("swap.sphere");
         boolean byName = false;
         try {
             String n = s.getHoverName().getString().toLowerCase(Locale.ROOT);
-            byName = n.contains("\u0441\u0444\u0435\u0440") || n.contains("sphere");
+            byName = n.contains("сфер") || n.contains("sphere");
         } catch (Throwable ignored) {
         }
         boolean head = s.is(Items.PLAYER_HEAD);
@@ -966,6 +997,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static int findSwapSlot(LocalPlayer p, boolean wantTotem) {
+        if (p == null) return -1;
         for (int i = 0; i < 36; i++) {
             ItemStack st = p.getInventory().getItem(i);
             if (st.isEmpty()) continue;
@@ -974,8 +1006,8 @@ public class VisualMod implements ClientModInitializer {
         return -1;
     }
 
-    /** Клик «поменять с левой рукой» (кнопка 40) по слоту окна инвентаря игрока. */
     private static boolean containerSwap(Minecraft mc, LocalPlayer p, int menuSlot, int button) {
+        if (mc == null || mc.gameMode == null || p == null || p.inventoryMenu == null) return false;
         try {
             int containerId = p.inventoryMenu.containerId;
             for (Method m : mc.gameMode.getClass().getMethods()) {
@@ -1001,7 +1033,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void doItemSwap(Minecraft mc) {
-        if (!itemSwap) return;
+        if (!itemSwap || mc == null) return;
         LocalPlayer p = mc.player;
         if (p == null || mc.gameMode == null) return;
 
@@ -1037,6 +1069,7 @@ public class VisualMod implements ClientModInitializer {
     // ------------------------------------------------------------------ Click Pearl
 
     private static int getSelectedSlot(LocalPlayer p) {
+        if (p == null) return -1;
         Object inv = p.getInventory();
         try {
             return (Integer) inv.getClass().getMethod("getSelectedSlot").invoke(inv);
@@ -1050,7 +1083,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void setSelectedSlot(LocalPlayer p, int slot) {
-        if (slot < 0 || slot > 8) return;
+        if (p == null || slot < 0 || slot > 8) return;
         Object inv = p.getInventory();
         try {
             inv.getClass().getMethod("setSelectedSlot", int.class).invoke(inv, slot);
@@ -1064,6 +1097,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void handlePearl(Minecraft mc, LocalPlayer player, boolean pressed) {
+        if (mc == null || player == null) return;
         if (pearlPhase == 1) {
             pearlWait--;
             if (pearlWait <= 0) {
@@ -1123,7 +1157,7 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ TriggerBot (Grim / Legit / SpookyTime)
+    // ------------------------------------------------------------------ TriggerBot
 
     private static String triggerModeName() {
         int mode = S("trigger.mode");
@@ -1137,7 +1171,8 @@ public class VisualMod implements ClientModInitializer {
         triggerLastClickMs = System.currentTimeMillis();
         triggerNextDelayMs = rollTriggerDelay(S("trigger.mode"));
         if (!triggerBot) {
-            restoreTriggerSlot(Minecraft.getInstance().player, true);
+            Minecraft mc = Minecraft.getInstance();
+            restoreTriggerSlot(mc != null ? mc.player : null, true);
         }
         notifyPlayer("TriggerBot [" + triggerModeName() + "] -> " + onOff(triggerBot));
     }
@@ -1154,12 +1189,12 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static boolean isValidTriggerTarget(LocalPlayer player, Entity e) {
-        if (!(e instanceof LivingEntity living)) return false;
+        if (!(e instanceof LivingEntity living) || player == null) return false;
         if (living == player || !living.isAlive() || living.isRemoved() || living.isSpectator()) return false;
         if (living.isInvisibleTo(player)) return false;
         if (living instanceof Player pl && (pl.isCreative() || pl.isSpectator())) return false;
 
-        int mode = S("trigger.targets"); // 0 = Players, 1 = Players + Mobs, 2 = All Living
+        int mode = S("trigger.targets");
         if (mode == 0) return living instanceof Player;
         if (mode == 1) return living instanceof Player || !living.getType().getCategory().isFriendly();
         return true;
@@ -1177,6 +1212,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static LivingEntity findTriggerTarget(Minecraft mc, LocalPlayer player, double maxDist) {
+        if (mc == null || player == null) return null;
         Vec3 eyePos = player.getEyePosition(1.0F);
         Vec3 lookVec = player.getLookAngle();
         Vec3 endPos = eyePos.add(lookVec.scale(maxDist));
@@ -1200,16 +1236,12 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static boolean isSpaceHeld(Minecraft mc) {
-        return rawKeyDown(mc, 32) || mc.options.keyJump.isDown();
+        return rawKeyDown(mc, 32) || (mc != null && mc.options != null && mc.options.keyJump.isDown());
     }
 
     private static int rollTriggerDelay(int bypassMode) {
-        if (bypassMode == 0) {
-            return RNG.nextInt(235, 285);
-        }
-        if (bypassMode == 1) {
-            return RNG.nextInt(250, 340);
-        }
+        if (bypassMode == 0) return RNG.nextInt(235, 285);
+        if (bypassMode == 1) return RNG.nextInt(250, 340);
         return RNG.nextInt(230, 275);
     }
 
@@ -1244,9 +1276,9 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void prepareTriggerSprint(Minecraft mc, LocalPlayer player, int bypassMode) {
-        if (S("trigger.sprint") != 1) return;
+        if (S("trigger.sprint") != 1 || player == null) return;
         if (player.isSprinting()) {
-            if (bypassMode != 1) {
+            if (bypassMode != 1 && mc != null && mc.options != null) {
                 mc.options.keySprint.setDown(false);
             }
             player.setSprinting(false);
@@ -1271,6 +1303,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static int findHotbarAxe(LocalPlayer player) {
+        if (player == null) return -1;
         for (int i = 0; i < 9; i++) {
             ItemStack st = player.getInventory().getItem(i);
             if (!st.isEmpty() && st.is(ItemTags.AXES)) {
@@ -1281,6 +1314,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void swingHand(LocalPlayer player, InteractionHand hand) {
+        if (player == null) return;
         for (Method m : LivingEntity.class.getMethods()) {
             if (!m.getName().equals("swing")) continue;
             Class<?>[] pt = m.getParameterTypes();
@@ -1310,7 +1344,7 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        if (!triggerBot || mc.gameMode == null || getCurrentScreen(mc) != null) return;
+        if (!triggerBot || mc == null || player == null || mc.gameMode == null || getCurrentScreen(mc) != null) return;
         if (S("trigger.using") == 1 && player.isUsingItem()) return;
 
         if (S("trigger.weapon") == 1) {
@@ -1370,6 +1404,7 @@ public class VisualMod implements ClientModInitializer {
     private static boolean nauseaLooked = false;
 
     private static void clearFireVisual(LocalPlayer player) {
+        if (player == null) return;
         try {
             for (Method m : player.getClass().getMethods()) {
                 if (m.getName().equals("setSharedFlagOnFire") && m.getParameterCount() == 1) {
@@ -1383,6 +1418,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void clearNausea(LocalPlayer player) {
+        if (player == null) return;
         try {
             if (!nauseaLooked) {
                 nauseaLooked = true;
@@ -1407,6 +1443,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void clearHurt(LocalPlayer player) {
+        if (player == null) return;
         try {
             Field f = LivingEntity.class.getField("hurtTime");
             f.setInt(player, 0);
@@ -1422,6 +1459,7 @@ public class VisualMod implements ClientModInitializer {
     // ------------------------------------------------------------------ World Tweaks
 
     private static void invokeFloat(Object o, String name, float v) {
+        if (o == null) return;
         try {
             Method m = o.getClass().getMethod(name, float.class);
             m.invoke(o, v);
@@ -1430,6 +1468,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void setClientTime(Object level, long dayTime) {
+        if (level == null) return;
         try {
             Method m = level.getClass().getMethod("setDayTime", long.class);
             m.invoke(level, dayTime);
@@ -1446,7 +1485,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void applyWorld(Minecraft mc) {
-        if (mc.level == null) return;
+        if (mc == null || mc.level == null) return;
         Object level = mc.level;
         int t = S("world.time");
         if (t > 0 && t < TIME_VALUES.length) {
@@ -1475,6 +1514,7 @@ public class VisualMod implements ClientModInitializer {
     // ------------------------------------------------------------------ оптимизация
 
     private static Object optionInstance(Minecraft mc, String name) {
+        if (mc == null || mc.options == null) return null;
         try {
             Method m = mc.options.getClass().getMethod(name);
             if (m.getParameterCount() == 0) return m.invoke(mc.options);
@@ -1516,6 +1556,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void applyPerformance(Minecraft mc, boolean on) {
+        if (mc == null || mc.options == null) return;
         if (on) {
             setOption(mc, "renderDistance", S("perf.render"));
             setOption(mc, "simulationDistance", S("perf.sim"));
@@ -1565,12 +1606,13 @@ public class VisualMod implements ClientModInitializer {
 
     private static void notifyPlayer(String text) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player != null) {
+        if (mc != null && mc.player != null) {
             mc.player.sendSystemMessage(Component.literal("[VisualMod] " + text));
         }
     }
 
     private static boolean forceNightVision(LocalPlayer player) {
+        if (player == null) return false;
         MobEffectInstance inst = new MobEffectInstance(MobEffects.NIGHT_VISION, 400, 0, false, false, false);
         try {
             for (Method m : LivingEntity.class.getMethods()) {
@@ -1585,6 +1627,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static Field gammaValueField(Object option) {
+        if (option == null) return null;
         for (Field f : option.getClass().getDeclaredFields()) {
             if (f.getName().equals("value")) {
                 f.setAccessible(true);
@@ -1595,6 +1638,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void setGamma(Minecraft mc, double value) {
+        if (mc == null || mc.options == null) return;
         try {
             Object opt = mc.options.gamma();
             Field f = gammaValueField(opt);
@@ -1606,7 +1650,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void restoreGamma(Minecraft mc) {
-        if (savedGamma == null) return;
+        if (savedGamma == null || mc == null || mc.options == null) return;
         try {
             Object opt = mc.options.gamma();
             Field f = gammaValueField(opt);
@@ -1617,7 +1661,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void applyFullbright(Minecraft mc) {
-        if (mc.player == null) return;
+        if (mc == null || mc.player == null) return;
         if (fullbright) {
             if (!forceNightVision(mc.player)) {
                 setGamma(mc, 16.0);
@@ -1629,6 +1673,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void applyZoom(Minecraft mc) {
+        if (mc == null || mc.options == null) return;
         if (zoomEnabled) {
             if (!fovSaved) {
                 savedFov = mc.options.fov().get();
@@ -1649,6 +1694,7 @@ public class VisualMod implements ClientModInitializer {
 
     private static void toggleCustomHand() {
         Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.options == null) return;
         HumanoidArm next = mc.options.mainHand().get() == HumanoidArm.RIGHT
             ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
         mc.options.mainHand().set(next);
@@ -1732,7 +1778,7 @@ public class VisualMod implements ClientModInitializer {
         worldTweaks = false;
         glslShaders = false;
         triggerBot = false;
-        restoreTriggerSlot(mc.player, true);
+        restoreTriggerSlot(mc != null ? mc.player : null, true);
         applyZoom(mc);
         applyFullbright(mc);
         if (performanceBoost) {
@@ -1767,11 +1813,11 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static boolean isLoadingWorld(Minecraft mc) {
-        return getCurrentScreen(mc) instanceof LevelLoadingScreen;
+        return mc == null || getCurrentScreen(mc) instanceof LevelLoadingScreen;
     }
 
     private static void tick(Minecraft mc) {
-        if (mc == null || isLoadingWorld(mc)) return;
+        if (isLoadingWorld(mc)) return;
 
         if (closeEditorNextTick) {
             closeEditorNextTick = false;
@@ -1781,8 +1827,10 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        while (menuKey.consumeClick()) {
-            openMenuNextTick = true;
+        if (menuKey != null) {
+            while (menuKey.consumeClick()) {
+                openMenuNextTick = true;
+            }
         }
         boolean ctrlDown = rawKeyDown(mc, 345);
         if (ctrlDown && !ctrlWas) {
@@ -1820,8 +1868,10 @@ public class VisualMod implements ClientModInitializer {
         boolean fromBind = pearlRequest;
         pearlRequest = false;
         boolean pearlPressed = false;
-        while (pearlKey.consumeClick()) {
-            pearlPressed = true;
+        if (pearlKey != null) {
+            while (pearlKey.consumeClick()) {
+                pearlPressed = true;
+            }
         }
         boolean middle = isMiddleDown(mc);
         if (middle && !middleWas && S("pearl.mouse") == 1 && getCurrentScreen(mc) == null) {
@@ -1875,7 +1925,7 @@ public class VisualMod implements ClientModInitializer {
 
     private static void extractHud(GuiGraphicsExtractor g, DeltaTracker tickCounter) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc == null || isLoadingWorld(mc)) return;
+        if (g == null || tickCounter == null || isLoadingWorld(mc)) return;
         LocalPlayer p = mc.player;
         if (p == null || mc.level == null) return;
 
@@ -1937,7 +1987,7 @@ public class VisualMod implements ClientModInitializer {
         boolean showBox = hitboxCustomizer && nearbyTarget != null && nearbyTarget.isAlive()
             && p.distanceTo(nearbyTarget) <= S("hitbox.range");
         boxAlpha += ((showBox ? 1.0 : 0.0) - boxAlpha) * 0.2;
-        if (boxAlpha < 0.03 || nearbyTarget == null) return;
+        if (boxAlpha < 0.03 || nearbyTarget == null || mc.gameRenderer == null || mc.getWindow() == null) return;
 
         float pt = tickCounter.getGameTimeDeltaPartialTick(true);
         double ex = nearbyTarget.xo + (nearbyTarget.getX() - nearbyTarget.xo) * pt;
@@ -1961,11 +2011,11 @@ public class VisualMod implements ClientModInitializer {
         Camera cam = mc.gameRenderer.mainCamera();
         Vec3 camPos = cam.position();
 
-        int sw = mc.getWindow().getGuiScaledWidth();
-        int sh = mc.getWindow().getGuiScaledHeight();
+        int sw = Math.max(1, mc.getWindow().getGuiScaledWidth());
+        int sh = Math.max(1, mc.getWindow().getGuiScaledHeight());
 
         double fovRad = Math.toRadians(mc.options.fov().get());
-        double aspect = (double) sw / Math.max(1, sh);
+        double aspect = (double) sw / sh;
         Matrix4f mvp = new Matrix4f()
             .perspective((float) fovRad, (float) aspect, 0.05f, 1000.0f)
             .rotateX((float) Math.toRadians(cam.xRot()))
@@ -2075,7 +2125,7 @@ public class VisualMod implements ClientModInitializer {
         boolean showBox = hitboxCustomizer && nearbyTarget != null && nearbyTarget.isAlive()
             && p.distanceTo(nearbyTarget) <= S("hitbox.range");
         boxAlpha += ((showBox ? 1.0 : 0.0) - boxAlpha) * 0.2;
-        if (boxAlpha < 0.03 || nearbyTarget == null) return;
+        if (boxAlpha < 0.03 || nearbyTarget == null || mc.gameRenderer == null || mc.getWindow() == null) return;
 
         float partial = tickCounter.getGameTimeDeltaPartialTick(true);
         double ex = nearbyTarget.xo + (nearbyTarget.getX() - nearbyTarget.xo) * partial;
@@ -2090,11 +2140,11 @@ public class VisualMod implements ClientModInitializer {
 
         Camera cam = mc.gameRenderer.mainCamera();
         Vec3 camPos = cam.position();
-        int sw = mc.getWindow().getGuiScaledWidth();
-        int sh = mc.getWindow().getGuiScaledHeight();
+        int sw = Math.max(1, mc.getWindow().getGuiScaledWidth());
+        int sh = Math.max(1, mc.getWindow().getGuiScaledHeight());
 
         double fovRad = Math.toRadians(mc.options.fov().get());
-        double aspect = (double) sw / Math.max(1, sh);
+        double aspect = (double) sw / sh;
         Matrix4f mvp = new Matrix4f()
             .perspective((float) fovRad, (float) aspect, 0.05f, 1000.0f)
             .rotateX((float) Math.toRadians(cam.xRot()))
@@ -2223,6 +2273,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void drawPills(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
+        if (mc.font == null) return;
         Font font = mc.font;
         int fps = mc.getFps();
 
@@ -2357,7 +2408,7 @@ public class VisualMod implements ClientModInitializer {
         long since = System.currentTimeMillis() - targetSeenAt;
         boolean show = targetEntity != null && targetEntity.isAlive() && since < S("target.hold") * 1000L;
         targetAlpha += ((show ? 1.0 : 0.0) - targetAlpha) * 0.2;
-        if (targetAlpha < 0.03 || targetEntity == null) return;
+        if (targetAlpha < 0.03 || targetEntity == null || mc.font == null || mc.getWindow() == null) return;
 
         LivingEntity e = targetEntity;
         Font font = mc.font;
@@ -2433,6 +2484,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void drawCompass(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
+        if (mc.font == null || mc.getWindow() == null) return;
         Font font = mc.font;
         int[] o = off("compass");
         int cx = mc.getWindow().getGuiScaledWidth() / 2 + o[0];
@@ -2460,6 +2512,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void drawModules(GuiGraphicsExtractor g, Minecraft mc) {
+        if (mc.font == null || mc.getWindow() == null || mc.options == null) return;
         Font font = mc.font;
         List<String> list = new ArrayList<>();
         if (fullbright) list.add("Fullbright");
@@ -2493,6 +2546,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void drawArmor(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
+        if (mc.font == null || mc.getWindow() == null) return;
         Font font = mc.font;
         String[] labels = {"HEL", "CHT", "LEG", "BTS", "HND"};
         ItemStack[] stacks = {
@@ -2506,7 +2560,7 @@ public class VisualMod implements ClientModInitializer {
         List<Integer> rows = new ArrayList<>();
         for (int i = 0; i < stacks.length; i++) {
             ItemStack s = stacks[i];
-            if (!s.isEmpty() && s.isDamageableItem()) rows.add(i);
+            if (s != null && !s.isEmpty() && s.isDamageableItem()) rows.add(i);
         }
         if (rows.isEmpty()) return;
 
@@ -2573,6 +2627,7 @@ public class VisualMod implements ClientModInitializer {
 
     private static List<PotionEntry> collectPotions(LocalPlayer p) {
         List<PotionEntry> out = new ArrayList<>();
+        if (p == null) return out;
         try {
             Object col = call0(p, "getActiveEffects");
             if (!(col instanceof Collection<?> c)) return out;
@@ -2725,6 +2780,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void drawPotions(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
+        if (mc.font == null || mc.getWindow() == null) return;
         List<PotionEntry> list = collectPotions(p);
         if (list.isEmpty()) return;
 
@@ -2733,7 +2789,7 @@ public class VisualMod implements ClientModInitializer {
         } else {
             list.sort(Comparator.comparingInt((PotionEntry e) -> e.infinite ? Integer.MAX_VALUE : e.ticks));
         }
-        int maxRows = S("potions.max");
+        int maxRows = Math.max(1, S("potions.max"));
         if (list.size() > maxRows) list = new ArrayList<>(list.subList(0, maxRows));
 
         boolean icons = S("potions.icons") == 1;
@@ -2802,6 +2858,7 @@ public class VisualMod implements ClientModInitializer {
     // ------------------------------------------------------------------ Keystrokes
 
     private static void updateKeys(Minecraft mc) {
+        if (mc == null || mc.options == null) return;
         if (!keyMapsLoaded) {
             keyMapsLoaded = true;
             for (int i = 0; i < KEY_NAMES.length; i++) {
@@ -2860,6 +2917,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static void drawKeystrokes(GuiGraphicsExtractor g, Minecraft mc) {
+        if (mc.font == null || mc.getWindow() == null) return;
         Font font = mc.font;
         int sw = mc.getWindow().getGuiScaledWidth();
         int sh = mc.getWindow().getGuiScaledHeight();
@@ -3026,11 +3084,11 @@ public class VisualMod implements ClientModInitializer {
 
         private void rebuildEntries() {
             entries.clear();
-            Minecraft mc = Minecraft.getInstance();
+            Minecraft mc = minecraft != null ? minecraft : Minecraft.getInstance();
+            boolean leftHand = mc != null && mc.options != null && mc.options.mainHand().get() == HumanoidArm.LEFT;
             if (tab == 0) {
                 entries.add(new ToggleEntry("Full Bright", fullbright, VisualMod::toggleFullbright, null));
-                entries.add(new ToggleEntry("Custom Hand",
-                    mc.options.mainHand().get() == HumanoidArm.LEFT, VisualMod::toggleCustomHand, null));
+                entries.add(new ToggleEntry("Custom Hand", leftHand, VisualMod::toggleCustomHand, null));
                 entries.add(new ToggleEntry("Hitbox Customizer", hitboxCustomizer, VisualMod::toggleHitbox, "hitbox"));
                 entries.add(new ToggleEntry("Zoom", zoomEnabled, VisualMod::toggleZoom, "zoom"));
                 entries.add(new ToggleEntry("Performance Boost", performanceBoost, VisualMod::togglePerformance, "perf"));
@@ -3064,6 +3122,7 @@ public class VisualMod implements ClientModInitializer {
         @Override
         public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
             super.extractRenderState(g, mouseX, mouseY, delta);
+            if (minecraft == null || minecraft.font == null) return;
             lastMouseX = mouseX;
             lastMouseY = mouseY;
             rebuildEntries();
@@ -3111,7 +3170,7 @@ public class VisualMod implements ClientModInitializer {
                 if (active) {
                     g.fill(bx, navY + 4, bx + 2, navY + bh - 4, accA());
                 }
-                g.text(font, tabs[i], bx + 10, navY + 7, active ? WHITE : (hov ? WHITE : GRAY), false);
+                g.text(font, tabs[i], bx + 10, navY + 7, active ? WHITE : GRAY, false);
                 tabRects.add(new int[] {bx, navY, bw, bh});
                 navY += 26;
             }
@@ -3313,7 +3372,7 @@ public class VisualMod implements ClientModInitializer {
         @Override
         public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
             clickEvents++;
-            int button = event.button();
+            int button = event != null ? event.button() : 0;
             if (handleClickAt(lastMouseX, lastMouseY, button)) return true;
             return super.mouseClicked(event, doubleClick);
         }
@@ -3357,7 +3416,7 @@ public class VisualMod implements ClientModInitializer {
                         if (entry.featureId != null) {
                             openFeature = entry.featureId.equals(openFeature) ? null : entry.featureId;
                         }
-                    } else {
+                    } else if (entry.onToggle != null) {
                         entry.onToggle.run();
                     }
                     return true;
@@ -3405,6 +3464,7 @@ public class VisualMod implements ClientModInitializer {
         @Override
         public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
             super.extractRenderState(g, mouseX, mouseY, delta);
+            if (minecraft == null || minecraft.font == null) return;
             lastMouseX = mouseX;
             lastMouseY = mouseY;
             Font font = minecraft.font;
@@ -3505,7 +3565,8 @@ public class VisualMod implements ClientModInitializer {
         @Override
         public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
             clickEvents++;
-            if (handleClickAt(lastMouseX, lastMouseY, event.button())) return true;
+            int button = event != null ? event.button() : 0;
+            if (handleClickAt(lastMouseX, lastMouseY, button)) return true;
             return super.mouseClicked(event, doubleClick);
         }
 
@@ -3532,7 +3593,7 @@ public class VisualMod implements ClientModInitializer {
                 if (mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) {
                     if (debounce()) return true;
                     Feature f = fs.get(i);
-                    if (f.state != null && button == 0) {
+                    if (f.state != null && button == 0 && f.action != null) {
                         f.action.run();
                     }
                     return true;
@@ -3604,9 +3665,9 @@ public class VisualMod implements ClientModInitializer {
         private int lastMy = 0;
         private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
         private boolean rightWasDown = isRightDown(Minecraft.getInstance());
-        private final boolean[] kWas = new boolean[512];
-        private final long[] downSince = new long[512];
-        private final long[] lastFire = new long[512];
+        private final boolean[] kWas = new boolean[GLFW_KEY_LAST + 1];
+        private final long[] downSince = new long[GLFW_KEY_LAST + 1];
+        private final long[] lastFire = new long[GLFW_KEY_LAST + 1];
         private final int[] resetBtn = new int[4];
         private final int[] doneBtn = new int[4];
 
@@ -3626,6 +3687,7 @@ public class VisualMod implements ClientModInitializer {
         }
 
         private boolean edge(Minecraft mc, int key) {
+            if (key < 0 || key >= kWas.length) return false;
             boolean d = rawKeyDown(mc, key);
             boolean e = d && !kWas[key];
             kWas[key] = d;
@@ -3633,6 +3695,7 @@ public class VisualMod implements ClientModInitializer {
         }
 
         private boolean repeat(Minecraft mc, int key) {
+            if (key < 0 || key >= downSince.length) return false;
             boolean d = rawKeyDown(mc, key);
             long now = System.currentTimeMillis();
             if (!d) {
@@ -3691,6 +3754,7 @@ public class VisualMod implements ClientModInitializer {
         @Override
         public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
             super.extractRenderState(g, mouseX, mouseY, delta);
+            if (minecraft == null || minecraft.font == null) return;
             lastMouseX = mouseX;
             lastMouseY = mouseY;
             Minecraft mc = minecraft;
@@ -3703,7 +3767,7 @@ public class VisualMod implements ClientModInitializer {
                 boolean selected = id.equals(selId);
                 boolean dragging = id.equals(dragId);
                 boolean hover = id.equals(pick(mouseX, mouseY, sw, sh));
-                int fillCol = (dragging ? 0x50 : (hover ? 0x40 : 0x28) << 24) | (accA() & 0xFFFFFF);
+                int fillCol = ((dragging ? 0x50 : (hover ? 0x40 : 0x28)) << 24) | (accA() & 0xFFFFFF);
                 g.fill(r[0], r[1], r[0] + r[2], r[1] + r[3], fillCol);
                 frame(g, r[0], r[1], r[0] + r[2], r[1] + r[3], selected ? 2 : 1, selected ? WHITE : accA());
 
@@ -3793,8 +3857,6 @@ public class VisualMod implements ClientModInitializer {
 
     // ------------------------------------------------------------------ конфиги (слоты)
 
-    private static final int CONFIG_SLOTS = 6;
-
     private static Path configSlotPath(int slot) {
         return FabricLoader.getInstance().getConfigDir().resolve("visualmod_config_" + slot + ".properties");
     }
@@ -3806,8 +3868,8 @@ public class VisualMod implements ClientModInitializer {
     private static String configDate(int slot) {
         try {
             long ms = Files.getLastModifiedTime(configSlotPath(slot)).toMillis();
-            return java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(
-                java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(ms), java.time.ZoneId.systemDefault()));
+            return DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(
+                LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), ZoneId.systemDefault()));
         } catch (Exception e) {
             return "saved";
         }
@@ -3851,7 +3913,7 @@ public class VisualMod implements ClientModInitializer {
         }
         try {
             Path path = configSlotPath(slot);
-            Files.createDirectories(path.getParent());
+            if (path.getParent() != null) Files.createDirectories(path.getParent());
             try (OutputStream out = Files.newOutputStream(path)) {
                 p.store(out, "ThunderVisual config " + slot);
             }
@@ -3956,8 +4018,8 @@ public class VisualMod implements ClientModInitializer {
         try (InputStream in = Files.newInputStream(path)) {
             props.load(in);
             for (String key : offsets.keySet()) {
-                int ox = Integer.parseInt(props.getProperty(key + ".x", "0"));
-                int oy = Integer.parseInt(props.getProperty(key + ".y", "0"));
+                int ox = Integer.parseInt(props.getProperty(key + ".x", "0").trim());
+                int oy = Integer.parseInt(props.getProperty(key + ".y", "0").trim());
                 offsets.put(key, new int[] {ox, oy});
             }
         } catch (Exception ignored) {
@@ -3971,8 +4033,9 @@ public class VisualMod implements ClientModInitializer {
             props.setProperty(e.getKey() + ".y", String.valueOf(e.getValue()[1]));
         }
         try {
-            Files.createDirectories(configPath().getParent());
-            try (OutputStream out = Files.newOutputStream(configPath())) {
+            Path path = configPath();
+            if (path.getParent() != null) Files.createDirectories(path.getParent());
+            try (OutputStream out = Files.newOutputStream(path)) {
                 props.store(out, "VisualMod HUD offsets");
             }
         } catch (Exception ignored) {
@@ -4004,8 +4067,9 @@ public class VisualMod implements ClientModInitializer {
             props.setProperty(s.id, String.valueOf(s.value));
         }
         try {
-            Files.createDirectories(settingsPath().getParent());
-            try (OutputStream out = Files.newOutputStream(settingsPath())) {
+            Path path = settingsPath();
+            if (path.getParent() != null) Files.createDirectories(path.getParent());
+            try (OutputStream out = Files.newOutputStream(path)) {
                 props.store(out, "VisualMod settings");
             }
         } catch (Exception ignored) {
@@ -4035,8 +4099,9 @@ public class VisualMod implements ClientModInitializer {
             props.setProperty(e.getKey(), String.valueOf(e.getValue()));
         }
         try {
-            Files.createDirectories(bindsPath().getParent());
-            try (OutputStream out = Files.newOutputStream(bindsPath())) {
+            Path path = bindsPath();
+            if (path.getParent() != null) Files.createDirectories(path.getParent());
+            try (OutputStream out = Files.newOutputStream(path)) {
                 props.store(out, "VisualMod binds");
             }
         } catch (Exception ignored) {
