@@ -347,7 +347,7 @@ public class VisualMod implements ClientModInitializer {
             VisualMod::extractHud);
     }
 
-    // ------------------------------------------------------------------ цвета и Liquid Glass
+    // ------------------------------------------------------------------ цвета, текст и Liquid Glass
 
     private static int accA() {
         int i = Math.max(0, Math.min(PALETTES.length - 1, S("theme.palette")));
@@ -393,10 +393,19 @@ public class VisualMod implements ClientModInitializer {
         return (Math.max(0, Math.min(255, alpha)) << 24) | (rgb & 0xFFFFFF);
     }
 
-    /**
-     * Эффект Liquid Glass: полупрозрачная многослойная основа, мягкий внутренний
-     * градиент, верхний стеклянный блик и светящаяся окантовка.
-     */
+    private static void drawLabel(GuiGraphicsExtractor g, Font font, String text, int x, int y, int color, boolean shadow) {
+        g.text(font, text, x, y, color, shadow);
+    }
+
+    private static int centeredY(int boxY, int boxH, Font font) {
+        return boxY + (boxH - font.lineHeight) / 2 + 1;
+    }
+
+    private static void drawDivider(GuiGraphicsExtractor g, int x, int y, int w, int alpha) {
+        int col = withAlpha(lerpArgb(0xFFFFFFFF, accA(), 0.25), alpha);
+        g.fill(x, y, x + w, y + 1, col);
+    }
+
     private static void liquidGlass(GuiGraphicsExtractor g, int x, int y, int w, int h, int r,
                                     int baseAlpha, boolean activeBorder, boolean applyHudFade) {
         if (w <= 2 || h <= 2) return;
@@ -422,10 +431,8 @@ public class VisualMod implements ClientModInitializer {
             edgeBot = a(edgeBot);
         }
 
-        // 1. Основное полупрозрачное тело стекла
         roundRect(g, x, y, w, h, r, bgCol);
 
-        // 2. Внутренний верхний блик (имитация преломления света на верхней грани)
         int sheenH = Math.max(3, Math.min(h / 2, 12));
         for (int dy = 1; dy < sheenH; dy++) {
             int inset = 1;
@@ -438,7 +445,6 @@ public class VisualMod implements ClientModInitializer {
             g.fill(x + inset, y + dy, x + w - inset, y + dy + 1, rowCol);
         }
 
-        // 3. Стеклянная окантовка (яркая верхняя кромка + полупрозрачные бока/низ)
         int rInset = Math.max(1, r / 2);
         g.fill(x + rInset, y, x + w - rInset, y + 1, edgeTop);
         g.fill(x + rInset, y + h - 1, x + w - rInset, y + h, edgeBot);
@@ -687,32 +693,32 @@ public class VisualMod implements ClientModInitializer {
         if (FEATURES != null) return FEATURES;
         List<Feature> l = new ArrayList<>();
         l.add(new Feature("fullbright", "Full Bright", () -> fullbright, VisualMod::toggleFullbright));
-        l.add(new Feature("hand", "Custom Hand",
+        l.add(new Feature("hand", "Hand Side",
             () -> Minecraft.getInstance().options.mainHand().get() == HumanoidArm.LEFT,
             VisualMod::toggleCustomHand));
-        l.add(new Feature("hitbox", "Hitbox Customizer", () -> hitboxCustomizer, VisualMod::toggleHitbox));
-        l.add(new Feature("zoom", "Zoom", () -> zoomEnabled, VisualMod::toggleZoom));
-        l.add(new Feature("perf", "Performance Boost", () -> performanceBoost, VisualMod::togglePerformance));
-        l.add(new Feature("tweaks", "Render Tweaks", () -> renderTweaks, VisualMod::toggleRenderTweaks));
+        l.add(new Feature("hitbox", "Entity Box", () -> hitboxCustomizer, VisualMod::toggleHitbox));
+        l.add(new Feature("zoom", "Camera Zoom", () -> zoomEnabled, VisualMod::toggleZoom));
+        l.add(new Feature("perf", "Performance", () -> performanceBoost, VisualMod::togglePerformance));
+        l.add(new Feature("tweaks", "Camera Tweaks", () -> renderTweaks, VisualMod::toggleRenderTweaks));
         l.add(new Feature("keys", "Keystrokes", () -> keystrokes, VisualMod::toggleKeystrokes));
-        l.add(new Feature("world", "World Tweaks", () -> worldTweaks, VisualMod::toggleWorldTweaks));
-        l.add(new Feature("trigger", "TriggerBot", () -> triggerBot, VisualMod::toggleTriggerBot));
-        l.add(new Feature("pearlon", "Click Pearl: Enable", () -> clickPearl, VisualMod::toggleClickPearl));
-        l.add(new Feature("pearl", "Click Pearl: Throw", null, VisualMod::requestPearl));
-        l.add(new Feature("swap", "Item Swap", null, VisualMod::requestSwap));
+        l.add(new Feature("world", "World Visuals", () -> worldTweaks, VisualMod::toggleWorldTweaks));
+        l.add(new Feature("trigger", "Auto Attack", () -> triggerBot, VisualMod::toggleTriggerBot));
+        l.add(new Feature("pearlon", "Quick Pearl: Toggle", () -> clickPearl, VisualMod::toggleClickPearl));
+        l.add(new Feature("pearl", "Quick Pearl: Throw", null, VisualMod::requestPearl));
+        l.add(new Feature("swap", "Offhand Swap", null, VisualMod::requestSwap));
         l.add(new Feature("hud", "HUD Master", () -> hud, VisualMod::toggleHudMaster));
-        l.add(new Feature("pills", "Pills (FPS / Coords)", () -> showPills, VisualMod::togglePills));
-        l.add(new Feature("compass", "Compass", () -> showCompass, VisualMod::toggleCompass));
-        l.add(new Feature("modules", "Modules List", () -> showModules, VisualMod::toggleModules));
-        l.add(new Feature("armor", "Armor HUD", () -> showArmor, VisualMod::toggleArmor));
-        l.add(new Feature("target", "Target HUD", () -> showTargetHud, VisualMod::toggleTargetHud));
-        l.add(new Feature("potions", "Potions HUD", () -> showPotions, VisualMod::togglePotions));
-        l.add(new Feature("hudedit", "Move HUD Editor", null, VisualMod::openHudEditor));
+        l.add(new Feature("pills", "FPS & Coords", () -> showPills, VisualMod::togglePills));
+        l.add(new Feature("compass", "Compass Bar", () -> showCompass, VisualMod::toggleCompass));
+        l.add(new Feature("modules", "Active List", () -> showModules, VisualMod::toggleModules));
+        l.add(new Feature("armor", "Armor & Hands", () -> showArmor, VisualMod::toggleArmor));
+        l.add(new Feature("target", "Target Info", () -> showTargetHud, VisualMod::toggleTargetHud));
+        l.add(new Feature("potions", "Effects HUD", () -> showPotions, VisualMod::togglePotions));
+        l.add(new Feature("hudedit", "Edit HUD Layout", null, VisualMod::openHudEditor));
         FEATURES = l;
         return l;
     }
 
-    // ------------------------------------------------------------------ Item Swap
+    // ------------------------------------------------------------------ Offhand Swap
 
     private static boolean isTotem(ItemStack s) {
         return s != null && !s.isEmpty() && s.is(Items.TOTEM_OF_UNDYING);
@@ -780,15 +786,15 @@ public class VisualMod implements ClientModInitializer {
             slot = findSwapSlot(p, false);
         }
         if (slot < 0) {
-            swapMsg("Item Swap: " + (wantTotem ? "no totem" : "no sphere") + " in inventory");
+            swapMsg("Offhand Swap: " + (wantTotem ? "no totem" : "no sphere") + " in inventory");
             return;
         }
 
         int menuSlot = slot < 9 ? 36 + slot : slot;
         if (containerSwap(mc, p, menuSlot, 40)) {
-            swapMsg("Item Swap -> " + (wantTotem ? "Totem" : "Sphere"));
+            swapMsg("Offhand Swap -> " + (wantTotem ? "Totem" : "Sphere"));
         } else {
-            notifyPlayer("Item Swap: inventory click method not found");
+            notifyPlayer("Offhand Swap: inventory click method not found");
         }
     }
 
@@ -798,10 +804,10 @@ public class VisualMod implements ClientModInitializer {
 
     private static void toggleItemSwap() {
         itemSwap = !itemSwap;
-        notifyPlayer("Item Swap -> " + onOff(itemSwap));
+        notifyPlayer("Offhand Swap -> " + onOff(itemSwap));
     }
 
-    // ------------------------------------------------------------------ Click Pearl
+    // ------------------------------------------------------------------ Quick Pearl
 
     private static int getSelectedSlot(LocalPlayer p) {
         Object inv = p.getInventory();
@@ -856,7 +862,7 @@ public class VisualMod implements ClientModInitializer {
             long now = System.currentTimeMillis();
             if (S("pearl.msg") == 1 && now - lastPearlMsg > 1500) {
                 lastPearlMsg = now;
-                notifyPlayer("Click Pearl: no ender pearl in hotbar");
+                notifyPlayer("Quick Pearl: no ender pearl in hotbar");
             }
             return;
         }
@@ -883,10 +889,10 @@ public class VisualMod implements ClientModInitializer {
         clickPearl = !clickPearl;
         pearlPhase = 0;
         pearlRestoreSlot = -1;
-        notifyPlayer("Click Pearl -> " + onOff(clickPearl));
+        notifyPlayer("Quick Pearl -> " + onOff(clickPearl));
     }
 
-    // ------------------------------------------------------------------ TriggerBot (Grim / Legit / SpookyTime)
+    // ------------------------------------------------------------------ Auto Attack
 
     private static String triggerModeName() {
         int mode = S("trigger.mode");
@@ -902,7 +908,7 @@ public class VisualMod implements ClientModInitializer {
         if (!triggerBot) {
             restoreTriggerSlot(Minecraft.getInstance().player, true);
         }
-        notifyPlayer("TriggerBot [" + triggerModeName() + "] -> " + onOff(triggerBot));
+        notifyPlayer("Auto Attack [" + triggerModeName() + "] -> " + onOff(triggerBot));
     }
 
     private static void restoreTriggerSlot(LocalPlayer player, boolean force) {
@@ -1119,7 +1125,7 @@ public class VisualMod implements ClientModInitializer {
         swingHand(player, InteractionHand.MAIN_HAND);
     }
 
-    // ------------------------------------------------------------------ Render & World Tweaks
+    // ------------------------------------------------------------------ Camera & World Visuals
 
     private static Object nauseaHolder = null;
     private static boolean nauseaLooked = false;
@@ -1171,7 +1177,7 @@ public class VisualMod implements ClientModInitializer {
 
     private static void toggleRenderTweaks() {
         renderTweaks = !renderTweaks;
-        notifyPlayer("Render Tweaks -> " + onOff(renderTweaks));
+        notifyPlayer("Camera Tweaks -> " + onOff(renderTweaks));
     }
 
     private static void invokeFloat(Object o, String name, float v) {
@@ -1216,7 +1222,7 @@ public class VisualMod implements ClientModInitializer {
 
     private static void toggleWorldTweaks() {
         worldTweaks = !worldTweaks;
-        notifyPlayer("World Tweaks -> " + onOff(worldTweaks));
+        notifyPlayer("World Visuals -> " + onOff(worldTweaks));
     }
 
     // ------------------------------------------------------------------ оптимизация
@@ -1297,10 +1303,10 @@ public class VisualMod implements ClientModInitializer {
         if (performanceBoost) {
             savedOptions.clear();
             applyPerformance(mc, true);
-            notifyPlayer("Performance Boost -> ON (" + savedOptions.size() + " settings)");
+            notifyPlayer("Performance -> ON (" + savedOptions.size() + " settings)");
         } else {
             applyPerformance(mc, false);
-            notifyPlayer("Performance Boost -> OFF");
+            notifyPlayer("Performance -> OFF");
         }
     }
 
@@ -1399,18 +1405,18 @@ public class VisualMod implements ClientModInitializer {
         HumanoidArm next = mc.options.mainHand().get() == HumanoidArm.RIGHT
             ? HumanoidArm.LEFT : HumanoidArm.RIGHT;
         mc.options.mainHand().set(next);
-        notifyPlayer("Custom Hand -> " + (next == HumanoidArm.LEFT ? "LEFT" : "RIGHT"));
+        notifyPlayer("Hand Side -> " + (next == HumanoidArm.LEFT ? "LEFT" : "RIGHT"));
     }
 
     private static void toggleHitbox() {
         hitboxCustomizer = !hitboxCustomizer;
-        notifyPlayer("Hitbox Customizer -> " + onOff(hitboxCustomizer));
+        notifyPlayer("Entity Box -> " + onOff(hitboxCustomizer));
     }
 
     private static void toggleZoom() {
         zoomEnabled = !zoomEnabled;
         applyZoom(Minecraft.getInstance());
-        notifyPlayer("Zoom -> " + onOff(zoomEnabled));
+        notifyPlayer("Camera Zoom -> " + onOff(zoomEnabled));
     }
 
     private static void toggleKeystrokes() {
@@ -1425,32 +1431,32 @@ public class VisualMod implements ClientModInitializer {
 
     private static void togglePills() {
         showPills = !showPills;
-        notifyPlayer("Pills -> " + onOff(showPills));
+        notifyPlayer("FPS & Coords -> " + onOff(showPills));
     }
 
     private static void toggleCompass() {
         showCompass = !showCompass;
-        notifyPlayer("Compass -> " + onOff(showCompass));
+        notifyPlayer("Compass Bar -> " + onOff(showCompass));
     }
 
     private static void toggleModules() {
         showModules = !showModules;
-        notifyPlayer("Modules List -> " + onOff(showModules));
+        notifyPlayer("Active List -> " + onOff(showModules));
     }
 
     private static void toggleArmor() {
         showArmor = !showArmor;
-        notifyPlayer("Armor HUD -> " + onOff(showArmor));
+        notifyPlayer("Armor & Hands -> " + onOff(showArmor));
     }
 
     private static void toggleTargetHud() {
         showTargetHud = !showTargetHud;
-        notifyPlayer("Target HUD -> " + onOff(showTargetHud));
+        notifyPlayer("Target Info -> " + onOff(showTargetHud));
     }
 
     private static void togglePotions() {
         showPotions = !showPotions;
-        notifyPlayer("Potions HUD -> " + onOff(showPotions));
+        notifyPlayer("Effects HUD -> " + onOff(showPotions));
     }
 
     private static void resetHudOffsets() {
@@ -1459,7 +1465,7 @@ public class VisualMod implements ClientModInitializer {
             v[1] = 0;
         }
         saveOffsets();
-        notifyPlayer("HUD offsets reset");
+        notifyPlayer("HUD layout reset");
     }
 
     private static void resetAllSettings() {
@@ -1467,7 +1473,7 @@ public class VisualMod implements ClientModInitializer {
             s.value = s.def;
         }
         saveSettings();
-        notifyPlayer("All settings reset to defaults");
+        notifyPlayer("All options reset to defaults");
     }
 
     private static void disableAllVisuals() {
@@ -2014,7 +2020,7 @@ public class VisualMod implements ClientModInitializer {
         liquidGlass(g, x, y, w, h, h / 2, glassBaseAlpha(), false, true);
 
         int cx = x + pad;
-        int ty = y + 4;
+        int ty = centeredY(y, h, font);
 
         if (icon) {
             int accent = pulse(0);
@@ -2028,14 +2034,14 @@ public class VisualMod implements ClientModInitializer {
         for (int i = 0; i < n; i++) {
             if (!tags[i].isEmpty() && tags[i].equals("XYZ")) {
                 String tag = "XYZ ";
-                g.text(font, tag, cx, ty, a(pulse(0)), true);
+                drawLabel(g, font, tag, cx, ty, a(pulse(0)), true);
                 cx += font.width(tag);
             }
-            g.text(font, values[i], cx, ty, a(colors[i]), true);
+            drawLabel(g, font, values[i], cx, ty, a(colors[i]), true);
             cx += font.width(values[i]);
             if (!tags[i].isEmpty() && !tags[i].equals("XYZ")) {
                 String u = " " + tags[i];
-                g.text(font, u, cx, ty, a(GRAY), true);
+                drawLabel(g, font, u, cx, ty, a(GRAY), true);
                 cx += font.width(u);
             }
             if (i < n - 1) {
@@ -2144,13 +2150,13 @@ public class VisualMod implements ClientModInitializer {
             } else {
                 roundRect(g, hx, hy, hs, hs, 4, a(0x881A1F2E));
                 String letter = name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT);
-                g.text(font, letter, hx + (hs - font.width(letter)) / 2, hy + (hs - 9) / 2, a(accent), true);
+                drawLabel(g, font, letter, hx + (hs - font.width(letter)) / 2, hy + (hs - 9) / 2, a(accent), true);
             }
 
             int tx = x + 40;
-            g.text(font, name, tx, y + 6, a(WHITE), true);
-            g.text(font, hpText, tx, y + 17, a(GRAY), true);
-            g.text(font, pct, x + w - 7 - font.width(pct), y + 17, a(hpColor), true);
+            drawLabel(g, font, name, tx, y + 6, a(WHITE), true);
+            drawLabel(g, font, hpText, tx, y + 17, a(GRAY), true);
+            drawLabel(g, font, pct, x + w - 7 - font.width(pct), y + 17, a(hpColor), true);
 
             int bx = tx;
             int bw = w - 40 - 7;
@@ -2201,6 +2207,7 @@ public class VisualMod implements ClientModInitializer {
             g.fill(tx, y + 6, tx + 1, y + 10, a(withAlpha(0xFFFFFF, tickA)));
         }
 
+        int ty = centeredY(y, h, font);
         for (int i = 0; i < names.length; i++) {
             double delta = ((i * 45.0 - heading + 540.0) % 360.0) - 180.0;
             if (Math.abs(delta) > maxAngle) continue;
@@ -2210,10 +2217,9 @@ public class VisualMod implements ClientModInitializer {
             int baseCol = name.equals("N") ? RED : (name.length() == 1 ? WHITE : GRAY);
             if (Math.abs(delta) < 6) baseCol = pulse(0);
             int col = withAlpha(baseCol, (int) (255 * fade));
-            g.text(font, name, tx - font.width(name) / 2, y + 4, a(col), true);
+            drawLabel(g, font, name, tx - font.width(name) / 2, ty, a(col), true);
         }
 
-        // Светящийся маркер центра
         int acc = pulse(0);
         g.fill(cx - 2, y + h - 2, cx + 3, y + h - 1, a(acc));
         g.fill(cx, y + 1, cx + 1, y + 3, a(0xCCFFFFFF));
@@ -2224,14 +2230,14 @@ public class VisualMod implements ClientModInitializer {
     private static void drawModules(GuiGraphicsExtractor g, Minecraft mc) {
         Font font = mc.font;
         List<String> list = new ArrayList<>();
-        if (triggerBot) list.add("TriggerBot [" + triggerModeName() + "]");
-        if (hitboxCustomizer) list.add("Hitbox");
-        if (fullbright) list.add("Fullbright");
+        if (triggerBot) list.add("Auto Attack [" + triggerModeName() + "]");
+        if (hitboxCustomizer) list.add("Entity Box");
+        if (fullbright) list.add("Full Bright");
         if (zoomEnabled) list.add("Zoom");
-        if (performanceBoost) list.add("Boost");
+        if (performanceBoost) list.add("Performance");
         if (renderTweaks) list.add("Tweaks");
         if (worldTweaks) list.add("World");
-        if (clickPearl) list.add("Pearl");
+        if (clickPearl) list.add("Quick Pearl");
         list.add(mc.options.mainHand().get() == HumanoidArm.LEFT ? "Hand: L" : "Hand: R");
         list.sort((s1, s2) -> Integer.compare(font.width(s2), font.width(s1)));
 
@@ -2248,13 +2254,13 @@ public class VisualMod implements ClientModInitializer {
             int x = screenW - 6 - w + o[0];
             liquidGlass(g, x, y, w, 13, 4, glassBaseAlpha(), false, true);
             g.fill(x + w - 2, y + 2, x + w - 1, y + 11, a(pulse(i * 1.1)));
-            g.text(font, s, x + 5, y + 3, a(WHITE), true);
+            drawLabel(g, font, s, x + 5, centeredY(y, 13, font), a(WHITE), true);
             y += 15;
         }
         live("modules", screenW - 6 - maxW + o[0], startY, maxW, Math.max(13, y - 2 - startY));
     }
 
-    // ------------------------------------------------------------------ Liquid Glass Armor HUD (Dock с иконками)
+    // ------------------------------------------------------------------ Liquid Glass Armor HUD
 
     private static void drawArmor(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
         Font font = mc.font;
@@ -2292,7 +2298,6 @@ public class VisualMod implements ClientModInitializer {
             int sx = x + pad + i * (slotW + gap);
             int sy = y + 3;
 
-            // Лёгкая стеклянная подложка под каждый слот
             roundRect(g, sx, sy, slotW, 22, 4, a(withAlpha(0xFFFFFF, 16)));
             g.item(s, sx + 4, sy + 1);
 
@@ -2309,7 +2314,7 @@ public class VisualMod implements ClientModInitializer {
                 g.fill(bx, by, bx + Math.max(1, bw * pct / 100), by + 2, a(color));
             } else {
                 String cnt = String.valueOf(s.getCount());
-                g.text(font, cnt, sx + slotW - 2 - font.width(cnt), sy + 12, a(WHITE), true);
+                drawLabel(g, font, cnt, sx + slotW - 2 - font.width(cnt), sy + 12, a(WHITE), true);
             }
         }
     }
@@ -2514,7 +2519,7 @@ public class VisualMod implements ClientModInitializer {
         int n = list.size();
         String[] names = new String[n];
         String[] times = new String[n];
-        int nameW = font.width("Potions");
+        int nameW = font.width("Effects");
         int timeW = 0;
         for (int i = 0; i < n; i++) {
             PotionEntry e = list.get(i);
@@ -2541,8 +2546,8 @@ public class VisualMod implements ClientModInitializer {
         liquidGlass(g, x, y, w, h, 6, glassBaseAlpha(), false, true);
 
         int accent = pulse(0);
-        g.text(font, "Potions", x + 7, y + 6, a(WHITE), true);
-        g.fill(x + 7, y + 17, x + w - 7, y + 18, a(0x38FFFFFF));
+        drawLabel(g, font, "Effects", x + 7, y + 6, a(WHITE), true);
+        drawDivider(g, x + 7, y + 17, w - 14, 56);
 
         int ry = y + 21;
         for (int i = 0; i < n; i++) {
@@ -2555,15 +2560,15 @@ public class VisualMod implements ClientModInitializer {
                     int col = e.kind == 1 ? RED : (e.kind == 2 ? GRAY : accent);
                     roundRect(g, x + 7, rowY, 11, 11, 3, a(col));
                     String letter = e.name.isEmpty() ? "?" : e.name.substring(0, 1).toUpperCase(Locale.ROOT);
-                    g.text(font, letter, x + 12 - font.width(letter) / 2, rowY + 2, a(DARK), false);
+                    drawLabel(g, font, letter, x + 12 - font.width(letter) / 2, rowY + 2, a(DARK), false);
                 }
             }
 
-            g.text(font, names[i], x + 7 + iconW, rowY + 2, a(WHITE), true);
+            drawLabel(g, font, names[i], x + 7 + iconW, rowY + 2, a(WHITE), true);
 
             boolean low = warn && !e.infinite && e.ticks < 200;
             int tc = low ? RED : GRAY;
-            g.text(font, times[i], x + w - 7 - font.width(times[i]), rowY + 2, a(tc), true);
+            drawLabel(g, font, times[i], x + w - 7 - font.width(times[i]), rowY + 2, a(tc), true);
         }
     }
 
@@ -2609,7 +2614,7 @@ public class VisualMod implements ClientModInitializer {
             int bw = w / 3;
             g.fill(x + (w - bw) / 2, y + h / 2, x + (w + bw) / 2, y + h / 2 + 1, a(textCol));
         } else {
-            g.text(font, label, x + (w - font.width(label)) / 2, y + (h - 8) / 2, a(textCol), true);
+            drawLabel(g, font, label, x + (w - font.width(label)) / 2, centeredY(y, h, font), a(textCol), true);
         }
     }
 
@@ -2671,7 +2676,7 @@ public class VisualMod implements ClientModInitializer {
         drawGlassKey(g, font, x0, y, totalW, spaceH, "", keyAmt[4]);
     }
 
-    // ------------------------------------------------------------------ компактный Click GUI (Liquid Glass)
+    // ------------------------------------------------------------------ новое меню мода (Liquid Glass, Minecraft UI)
 
     private static final class SettingRow {
         final Setting s;
@@ -2717,7 +2722,7 @@ public class VisualMod implements ClientModInitializer {
         private long cfgMsgAt = 0L;
 
         private VisualMenuScreen() {
-            super(Component.literal("Click GUI"));
+            super(Component.literal("Visuals"));
         }
 
         @Override
@@ -2732,16 +2737,14 @@ public class VisualMod implements ClientModInitializer {
 
         private int entryCategory(String id) {
             switch (id) {
-                case "trigger":
-                case "hitbox":
-                    return 1;
                 case "fullbright":
                 case "hand":
                 case "zoom":
                 case "perf":
                 case "tweaks":
                 case "world":
-                    return 2;
+                case "hitbox":
+                    return 1;
                 case "hud":
                 case "pills":
                 case "compass":
@@ -2750,6 +2753,10 @@ public class VisualMod implements ClientModInitializer {
                 case "target":
                 case "potions":
                 case "keys":
+                    return 2;
+                case "pearl":
+                case "swap":
+                case "trigger":
                     return 3;
                 default:
                     return 4;
@@ -2766,42 +2773,42 @@ public class VisualMod implements ClientModInitializer {
             entries.clear();
             Minecraft mc = Minecraft.getInstance();
 
-            addIfMatches(entries, new ToggleEntry("TriggerBot", triggerBot, VisualMod::toggleTriggerBot, "trigger"), "trigger");
-            addIfMatches(entries, new ToggleEntry("Hitbox Customizer", hitboxCustomizer, VisualMod::toggleHitbox, "hitbox"), "hitbox");
-
             addIfMatches(entries, new ToggleEntry("Full Bright", fullbright, VisualMod::toggleFullbright, "fullbright"), "fullbright");
-            addIfMatches(entries, new ToggleEntry("Custom Hand",
+            addIfMatches(entries, new ToggleEntry("Hand Side",
                 mc.options.mainHand().get() == HumanoidArm.LEFT, VisualMod::toggleCustomHand, "hand"), "hand");
-            addIfMatches(entries, new ToggleEntry("Zoom", zoomEnabled, VisualMod::toggleZoom, "zoom"), "zoom");
-            addIfMatches(entries, new ToggleEntry("Performance Boost", performanceBoost, VisualMod::togglePerformance, "perf"), "perf");
-            addIfMatches(entries, new ToggleEntry("Render Tweaks", renderTweaks, VisualMod::toggleRenderTweaks, "tweaks"), "tweaks");
-            addIfMatches(entries, new ToggleEntry("World Tweaks", worldTweaks, VisualMod::toggleWorldTweaks, "world"), "world");
+            addIfMatches(entries, new ToggleEntry("Camera Zoom", zoomEnabled, VisualMod::toggleZoom, "zoom"), "zoom");
+            addIfMatches(entries, new ToggleEntry("Performance", performanceBoost, VisualMod::togglePerformance, "perf"), "perf");
+            addIfMatches(entries, new ToggleEntry("Camera Tweaks", renderTweaks, VisualMod::toggleRenderTweaks, "tweaks"), "tweaks");
+            addIfMatches(entries, new ToggleEntry("World Visuals", worldTweaks, VisualMod::toggleWorldTweaks, "world"), "world");
+            addIfMatches(entries, new ToggleEntry("Entity Box", hitboxCustomizer, VisualMod::toggleHitbox, "hitbox"), "hitbox");
 
             addIfMatches(entries, new ToggleEntry("HUD Master", hud, VisualMod::toggleHudMaster, "theme"), "hud");
-            addIfMatches(entries, new ToggleEntry("Pills (FPS / Coords)", showPills, VisualMod::togglePills, "pills"), "pills");
-            addIfMatches(entries, new ToggleEntry("Compass", showCompass, VisualMod::toggleCompass, "compass"), "compass");
-            addIfMatches(entries, new ToggleEntry("Modules List", showModules, VisualMod::toggleModules, "modules"), "modules");
-            addIfMatches(entries, new ToggleEntry("Armor HUD", showArmor, VisualMod::toggleArmor, "armor"), "armor");
-            addIfMatches(entries, new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud, "target"), "target");
-            addIfMatches(entries, new ToggleEntry("Potions HUD", showPotions, VisualMod::togglePotions, "potions"), "potions");
+            addIfMatches(entries, new ToggleEntry("FPS & Coords", showPills, VisualMod::togglePills, "pills"), "pills");
+            addIfMatches(entries, new ToggleEntry("Compass Bar", showCompass, VisualMod::toggleCompass, "compass"), "compass");
+            addIfMatches(entries, new ToggleEntry("Active List", showModules, VisualMod::toggleModules, "modules"), "modules");
+            addIfMatches(entries, new ToggleEntry("Armor & Hands", showArmor, VisualMod::toggleArmor, "armor"), "armor");
+            addIfMatches(entries, new ToggleEntry("Target Info", showTargetHud, VisualMod::toggleTargetHud, "target"), "target");
+            addIfMatches(entries, new ToggleEntry("Effects HUD", showPotions, VisualMod::togglePotions, "potions"), "potions");
             addIfMatches(entries, new ToggleEntry("Keystrokes", keystrokes, VisualMod::toggleKeystrokes, "keys"), "keys");
 
-            addIfMatches(entries, new ToggleEntry("Click Pearl", clickPearl, VisualMod::toggleClickPearl, "pearl"), "pearl");
-            addIfMatches(entries, new ToggleEntry("Item Swap", itemSwap, VisualMod::toggleItemSwap, "swap"), "swap");
-            addIfMatches(entries, new ToggleEntry("Binds Menu (R-Ctrl)", false, VisualMod::openBinds, "binds"), "binds");
-            addIfMatches(entries, new ToggleEntry("Move HUD Editor", false, VisualMod::openHudEditor, "hudedit"), "hudedit");
-            addIfMatches(entries, new ToggleEntry("Reset HUD Offsets", false, VisualMod::resetHudOffsets, "reset_hud"), "reset_hud");
-            addIfMatches(entries, new ToggleEntry("Reset All Settings", false, VisualMod::resetAllSettings, "reset_cfg"), "reset_cfg");
-            addIfMatches(entries, new ToggleEntry("Disable All Visuals", false, VisualMod::disableAllVisuals, "disable_vis"), "disable_vis");
+            addIfMatches(entries, new ToggleEntry("Auto Attack", triggerBot, VisualMod::toggleTriggerBot, "trigger"), "trigger");
+            addIfMatches(entries, new ToggleEntry("Quick Pearl", clickPearl, VisualMod::toggleClickPearl, "pearl"), "pearl");
+            addIfMatches(entries, new ToggleEntry("Offhand Swap", itemSwap, VisualMod::toggleItemSwap, "swap"), "swap");
+
+            addIfMatches(entries, new ToggleEntry("Keybinds (R-Ctrl)", false, VisualMod::openBinds, "binds"), "binds");
+            addIfMatches(entries, new ToggleEntry("Edit HUD Layout", false, VisualMod::openHudEditor, "hudedit"), "hudedit");
+            addIfMatches(entries, new ToggleEntry("Reset Layout", false, VisualMod::resetHudOffsets, "reset_hud"), "reset_hud");
+            addIfMatches(entries, new ToggleEntry("Reset Options", false, VisualMod::resetAllSettings, "reset_cfg"), "reset_cfg");
+            addIfMatches(entries, new ToggleEntry("Disable All", false, VisualMod::disableAllVisuals, "disable_vis"), "disable_vis");
         }
 
         private void cfgButton(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
                                String label, boolean enabled, int mx, int my) {
             boolean hov = enabled && mx >= x && mx <= x + w && my >= y && my <= y + h;
-            int bg = !enabled ? 0x33201F29 : (hov ? withAlpha(accA(), 210) : 0x552D2B38);
-            roundRect(g, x, y, w, h, 3, bg);
-            int col = !enabled ? 0xFF5A586B : (hov ? DARK : WHITE);
-            g.text(font, label, x + (w - font.width(label)) / 2, y + (h - 8) / 2, col, false);
+            int bg = !enabled ? 0x33202430 : (hov ? withAlpha(accA(), 215) : 0x55293042);
+            roundRect(g, x, y, w, h, 4, bg);
+            int col = !enabled ? 0xFF687082 : (hov ? DARK : WHITE);
+            drawLabel(g, font, label, x + (w - font.width(label)) / 2, centeredY(y, h, font), col, false);
         }
 
         private void drawConfigSlots(GuiGraphicsExtractor g, Font font, int x0, int y0, int totalW,
@@ -2812,7 +2819,7 @@ public class VisualMod implements ClientModInitializer {
             }
             int gapX = 8;
             int gapY = 6;
-            int cardH = 32;
+            int cardH = 34;
             int cardW = (totalW - gapX) / 2;
             for (int i = 0; i < CONFIG_SLOTS; i++) {
                 int slot = i + 1;
@@ -2820,14 +2827,14 @@ public class VisualMod implements ClientModInitializer {
                 int cy = y0 + (i / 2) * (cardH + gapY);
                 boolean exists = configExists(slot);
 
-                liquidGlass(g, cx, cy, cardW, cardH, 5, Math.min(170, glassBaseAlpha() + 20), exists, false);
-                g.text(font, "Cfg " + slot, cx + 7, cy + 5, exists ? WHITE : GRAY, false);
-                g.text(font, exists ? configDate(slot) : "Empty", cx + 7, cy + 18, GRAY, false);
+                liquidGlass(g, cx, cy, cardW, cardH, 6, Math.min(175, glassBaseAlpha() + 22), exists, false);
+                drawLabel(g, font, "Preset #" + slot, cx + 8, cy + 6, exists ? WHITE : GRAY, true);
+                drawLabel(g, font, exists ? configDate(slot) : "Empty slot", cx + 8, cy + 19, GRAY, false);
 
-                int bw = 27;
-                int bh = 14;
+                int bw = 28;
+                int bh = 15;
                 int by = cy + (cardH - bh) / 2;
-                int xDel = cx + cardW - 6 - bw;
+                int xDel = cx + cardW - 7 - bw;
                 int xLoad = xDel - 4 - bw;
                 int xSave = xLoad - 4 - bw;
 
@@ -2846,14 +2853,14 @@ public class VisualMod implements ClientModInitializer {
         private void runSlotAction(int slot, int action) {
             if (action == 0) {
                 confirmDelSlot = -1;
-                flash(saveConfig(slot) ? "Config " + slot + " saved" : "Config " + slot + ": save failed");
+                flash(saveConfig(slot) ? "Preset #" + slot + " saved" : "Preset #" + slot + ": save failed");
             } else if (action == 1) {
                 confirmDelSlot = -1;
-                flash(loadConfig(slot) ? "Config " + slot + " loaded" : "Config " + slot + ": load failed");
+                flash(loadConfig(slot) ? "Preset #" + slot + " loaded" : "Preset #" + slot + ": load failed");
             } else if (confirmDelSlot == slot) {
                 deleteConfig(slot);
                 confirmDelSlot = -1;
-                flash("Config " + slot + " deleted");
+                flash("Preset #" + slot + " deleted");
             } else {
                 confirmDelSlot = slot;
                 confirmDelAt = System.currentTimeMillis();
@@ -2875,46 +2882,45 @@ public class VisualMod implements ClientModInitializer {
             int sh = height;
 
             int cols = 2;
-            int cardH = 22;
+            int cardH = 24;
             int gapY = 6;
-            int panelW = Math.min(sw - 32, 440);
-            int panelH = Math.min(sh - 32, 276);
+            int panelW = Math.min(sw - 28, 456);
+            int panelH = Math.min(sh - 28, 286);
             int px = (sw - panelW) / 2;
             int py = (sh - panelH) / 2;
 
-            // Основное окно меню с эффектом Liquid Glass
-            int menuAlpha = Math.min(205, glassBaseAlpha() + 38);
+            int menuAlpha = Math.min(205, glassBaseAlpha() + 36);
             liquidGlass(g, px, py, panelW, panelH, 10, menuAlpha, false, false);
 
-            int headerY = py + 9;
+            int headerY = py + 8;
             int accent = pulse(0);
-            for (int row = 0; row < 7; row++) {
-                int half = 3 - Math.abs(row - 3);
-                g.fill(px + 14 - half, headerY + row + 1, px + 14 + half + 1, headerY + row + 2, accent);
-            }
+            roundRect(g, px + 11, headerY + 1, 3, 14, 1, accent);
+            drawLabel(g, font, "Visuals", px + 18, centeredY(headerY, 16, font), WHITE, true);
 
             catRects.clear();
-            String[] cats = {"All", "Combat", "Visuals", "HUD", "Configs"};
-            int tx = px + 26;
+            String[] cats = {"All", "World & View", "HUD", "Tools", "Presets"};
+            int tx = px + 62;
             for (int i = 0; i < cats.length; i++) {
-                int w = font.width(cats[i]) + 10;
+                int w = font.width(cats[i]) + 12;
                 boolean active = category == i;
-                int pillA = active ? Math.min(210, menuAlpha + 35) : Math.max(30, menuAlpha - 35);
-                liquidGlass(g, tx, headerY - 2, w, 14, 5, pillA, active, false);
-                g.text(font, cats[i], tx + 5, headerY + 1, active ? WHITE : GRAY, false);
-                catRects.add(new int[] {tx, headerY - 2, w, 14, i});
-                tx += w + 5;
+                int pillA = active ? Math.min(215, menuAlpha + 30) : Math.max(28, menuAlpha - 35);
+                liquidGlass(g, tx, headerY, w, 16, 5, pillA, active, false);
+                drawLabel(g, font, cats[i], tx + 6, centeredY(headerY, 16, font), active ? WHITE : GRAY, active);
+                catRects.add(new int[] {tx, headerY, w, 16, i});
+                tx += w + 4;
             }
 
-            int gridTop = py + 29;
-            int gridBottom = py + panelH - 18;
+            drawDivider(g, px + 11, py + 28, panelW - 22, 42);
+
+            int gridTop = py + 33;
+            int gridBottom = py + panelH - 20;
             int padX = 12;
             int gapX = 8;
             int cardW = (panelW - padX * 2 - gapX) / cols;
 
             if (category == 4) {
                 drawConfigSlots(g, font, px + padX, gridTop, panelW - padX * 2, mouseX, mouseY);
-                int actTop = gridTop + 3 * (32 + 6) + 3;
+                int actTop = gridTop + 3 * (34 + 6) + 3;
                 int maxScroll = Math.max(0, ((entries.size() + cols - 1) / cols) * (cardH + gapY) - (gridBottom - actTop));
                 scrollY = Math.max(0, Math.min(maxScroll, scrollY));
                 drawModuleGrid(g, font, px + padX, actTop, gridBottom, cardW, gapX, cardH, gapY, mouseX, mouseY, scrollY);
@@ -2927,11 +2933,12 @@ public class VisualMod implements ClientModInitializer {
                 drawModuleGrid(g, font, px + padX, gridTop, gridBottom, cardW, gapX, cardH, gapY, mouseX, mouseY, scrollY);
             }
 
+            drawDivider(g, px + 11, py + panelH - 17, panelW - 22, 34);
             boolean recentMsg = category == 4 && System.currentTimeMillis() - cfgMsgAt < 3000L;
             String footer = recentMsg
                 ? cfgMsg
-                : "LMB toggle  |  RMB settings  |  Wheel scroll  |  Binds: R-Ctrl";
-            g.text(font, footer, px + 12, py + panelH - 12, recentMsg ? GREEN : GRAY, false);
+                : "Click: toggle   |   Right-click: options   |   Wheel: scroll   |   R-Ctrl: binds";
+            drawLabel(g, font, footer, px + 12, py + panelH - 13, recentMsg ? GREEN : GRAY, false);
 
             drawPopup(g, font, px, py, panelW, panelH, mouseX, mouseY);
 
@@ -2959,6 +2966,7 @@ public class VisualMod implements ClientModInitializer {
                                     int cardW, int gapX, int cardH, int gapY,
                                     int mouseX, int mouseY, int curScroll) {
             int cardBaseA = Math.min(185, glassBaseAlpha() + 18);
+            int ty = centeredY(0, cardH, font);
             for (int i = 0; i < entries.size(); i++) {
                 ToggleEntry entry = entries.get(i);
                 int col = i % 2;
@@ -2984,21 +2992,22 @@ public class VisualMod implements ClientModInitializer {
                 int ca = hovered ? Math.min(215, cardBaseA + 25) : cardBaseA;
                 liquidGlass(g, cx, cy, cardW, cardH, 6, ca, hovered || isOpen, false);
 
-                int labelColor = entry.enabled || hovered ? WHITE : GRAY;
-                g.text(font, entry.title, cx + 8, cy + 7, labelColor, false);
-
-                if (entry.featureId != null) {
-                    int dotsX = cx + cardW - 39;
-                    int dotsY = cy + cardH / 2;
-                    int dotCol = isOpen ? accA() : GRAY;
-                    for (int d = -3; d <= 3; d += 3) {
-                        g.fill(dotsX + d, dotsY, dotsX + d + 2, dotsY + 2, dotCol);
-                    }
+                if (entry.enabled) {
+                    roundRect(g, cx + 4, cy + 6, 2, cardH - 12, 1, accA());
                 }
 
-                int swW = 22;
-                int swH = 10;
-                int swX = cx + cardW - 27;
+                int labelColor = entry.enabled || hovered ? WHITE : GRAY;
+                drawLabel(g, font, entry.title, cx + 10, cy + ty, labelColor, entry.enabled);
+
+                if (entry.featureId != null) {
+                    String optMark = isOpen ? "v" : ">";
+                    int markX = cx + cardW - 37;
+                    drawLabel(g, font, optMark, markX, cy + ty, isOpen ? accA() : GRAY, false);
+                }
+
+                int swW = 24;
+                int swH = 11;
+                int swX = cx + cardW - 28;
                 int swY = cy + (cardH - swH) / 2;
                 roundRect(g, swX, swY, swW, swH, swH / 2, entry.enabled ? trackOn() : TOGGLE_OFF_TRACK);
                 int knobX = entry.enabled ? (swX + swW - swH + 1) : (swX + 1);
@@ -3026,34 +3035,34 @@ public class VisualMod implements ClientModInitializer {
             boolean hint = "pearl".equals(openFeature) || "swap".equals(openFeature);
             int totalListH = 0;
             for (Setting s : list) {
-                totalListH += (s.type == Setting.SLIDER) ? 25 : 19;
+                totalListH += (s.type == Setting.SLIDER) ? 26 : 20;
             }
             if (hint) totalListH += 14;
 
-            int pw = 216;
-            int maxPopupH = Math.min(panelH - 18, 200);
-            int ph = Math.min(maxPopupH, 22 + Math.min(totalListH, maxPopupH - 26) + 6);
-            int maxScroll = Math.max(0, totalListH - (ph - 28));
+            int pw = 224;
+            int maxPopupH = Math.min(panelH - 22, 206);
+            int ph = Math.min(maxPopupH, 23 + Math.min(totalListH, maxPopupH - 28) + 6);
+            int maxScroll = Math.max(0, totalListH - (ph - 29));
             popupScrollY = Math.max(0, Math.min(maxScroll, popupScrollY));
 
-            int px = Math.max(panelX + 6, Math.min(anchor.x, panelX + panelW - pw - 6));
-            int py = anchor.y + anchor.h + 3;
-            if (py + ph > panelY + panelH - 14) {
-                py = Math.max(panelY + 6, anchor.y - ph - 3);
+            int px = Math.max(panelX + 8, Math.min(anchor.x, panelX + panelW - pw - 8));
+            int py = anchor.y + anchor.h + 4;
+            if (py + ph > panelY + panelH - 18) {
+                py = Math.max(panelY + 8, anchor.y - ph - 4);
             }
             popupRect = new int[] {px, py, pw, ph};
 
-            int popA = Math.min(230, glassBaseAlpha() + 75);
+            int popA = Math.min(232, glassBaseAlpha() + 78);
             liquidGlass(g, px, py, pw, ph, 8, popA, true, false);
-            g.text(font, anchor.title, px + 9, py + 6, WHITE, false);
-            g.fill(px + 8, py + 17, px + pw - 8, py + 18, 0x33FFFFFF);
+            drawLabel(g, font, anchor.title + " Options", px + 10, py + 6, WHITE, true);
+            drawDivider(g, px + 8, py + 18, pw - 16, 45);
 
-            int ry = py + 21 - popupScrollY;
-            int clipTop = py + 19;
+            int ry = py + 22 - popupScrollY;
+            int clipTop = py + 20;
             int clipBot = py + ph - 5;
 
             for (Setting s : list) {
-                int rh = (s.type == Setting.SLIDER) ? 25 : 19;
+                int rh = (s.type == Setting.SLIDER) ? 26 : 20;
                 if (ry + rh >= clipTop && ry <= clipBot) {
                     SettingRow r = new SettingRow(s);
                     r.x = px;
@@ -3064,31 +3073,32 @@ public class VisualMod implements ClientModInitializer {
 
                     boolean hov = mouseX >= px && mouseX <= px + pw && mouseY >= ry && mouseY < ry + rh;
                     if (hov) {
-                        g.fill(px + 4, ry, px + pw - 4, ry + rh, 0x1AFFFFFF);
+                        roundRect(g, px + 5, ry, pw - 10, rh, 4, 0x1CFFFFFF);
                     }
-                    g.text(font, s.label, px + 9, ry + 5, hov ? WHITE : GRAY, false);
+                    int labelY = (s.type == Setting.SLIDER) ? ry + 4 : centeredY(ry, rh, font);
+                    drawLabel(g, font, s.label, px + 10, labelY, hov ? WHITE : GRAY, false);
 
                     if (s.type == Setting.SLIDER) {
                         String v = s.display();
-                        g.text(font, v, px + pw - 9 - font.width(v), ry + 5, accA(), false);
-                        int trackX = px + 9;
-                        int trackW = pw - 18;
+                        drawLabel(g, font, v, px + pw - 10 - font.width(v), ry + 4, accA(), false);
+                        int trackX = px + 10;
+                        int trackW = pw - 20;
                         int ty = ry + 17;
                         r.trackX = trackX;
                         r.trackW = trackW;
-                        g.fill(trackX, ty, trackX + trackW, ty + 2, 0x38FFFFFF);
+                        roundRect(g, trackX, ty, trackW, 3, 1, 0x38FFFFFF);
                         double frac = (s.value - s.min) / (double) Math.max(1, s.max - s.min);
                         int fw = (int) (trackW * frac);
-                        g.fill(trackX, ty, trackX + fw, ty + 2, accA());
-                        g.fill(trackX + fw - 2, ty - 2, trackX + fw + 2, ty + 4, WHITE);
+                        roundRect(g, trackX, ty, Math.max(2, fw), 3, 1, accA());
+                        roundRect(g, trackX + fw - 3, ty - 2, 6, 7, 3, WHITE);
                     } else if (s.type == Setting.CHOICE) {
                         String v = "< " + s.display() + " >";
-                        g.text(font, v, px + pw - 9 - font.width(v), ry + 5, accA(), false);
+                        drawLabel(g, font, v, px + pw - 10 - font.width(v), labelY, accA(), false);
                     } else {
                         boolean on = s.value == 1;
-                        int swW = 22;
-                        int swH = 10;
-                        int swX = px + pw - 9 - swW;
+                        int swW = 24;
+                        int swH = 11;
+                        int swX = px + pw - 10 - swW;
                         int swY = ry + (rh - swH) / 2;
                         roundRect(g, swX, swY, swW, swH, swH / 2, on ? trackOn() : TOGGLE_OFF_TRACK);
                         int knobX = on ? (swX + swW - swH + 1) : (swX + 1);
@@ -3099,7 +3109,7 @@ public class VisualMod implements ClientModInitializer {
             }
 
             if (hint && ry >= clipTop && ry + 9 <= clipBot) {
-                g.text(font, "Bind key in Binds menu (R-Ctrl)", px + 9, ry + 3, GRAY, false);
+                drawLabel(g, font, "Configure key in Keybinds (R-Ctrl)", px + 10, ry + 3, GRAY, false);
             }
         }
 
@@ -3137,7 +3147,7 @@ public class VisualMod implements ClientModInitializer {
 
         @Override
         public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollYDelta) {
-            int step = (int) Math.signum(scrollYDelta) * 16;
+            int step = (int) Math.signum(scrollYDelta) * 18;
             if (step == 0) return super.mouseScrolled(mouseX, mouseY, scrollX, scrollYDelta);
             if (popupRect != null && mouseX >= popupRect[0] && mouseX <= popupRect[0] + popupRect[2]
                 && mouseY >= popupRect[1] && mouseY <= popupRect[1] + popupRect[3]) {
@@ -3220,7 +3230,7 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ компактное меню биндов (Liquid Glass)
+    // ------------------------------------------------------------------ обновлённое меню биндов (Liquid Glass)
 
     private static final class BindsScreen extends Screen {
         private final List<int[]> nameRects = new ArrayList<>();
@@ -3229,7 +3239,7 @@ public class VisualMod implements ClientModInitializer {
         private boolean rightWasDown = isRightDown(Minecraft.getInstance());
 
         private BindsScreen() {
-            super(Component.literal("Binds"));
+            super(Component.literal("Keybinds"));
             capturingId = null;
         }
 
@@ -3255,31 +3265,29 @@ public class VisualMod implements ClientModInitializer {
             int cols = 2;
             int gap = 5;
             int rowsN = Math.max(1, (fs.size() + cols - 1) / cols);
-            int panelW = Math.min(width - 32, 460);
-            int panelH = Math.min(height - 32, 42 + rowsN * 23 + 22);
+            int panelW = Math.min(width - 28, 472);
+            int panelH = Math.min(height - 28, 44 + rowsN * 23 + 22);
             int px = (width - panelW) / 2;
             int py = (height - panelH) / 2;
 
-            int avail = panelH - 42 - 22;
-            int rowH = Math.max(13, Math.min(19, avail / rowsN - gap));
+            int avail = panelH - 44 - 22;
+            int rowH = Math.max(14, Math.min(20, avail / rowsN - gap));
 
-            int menuA = Math.min(205, glassBaseAlpha() + 38);
+            int menuA = Math.min(205, glassBaseAlpha() + 36);
             liquidGlass(g, px, py, panelW, panelH, 10, menuA, false, false);
 
             int accent = pulse(0);
-            int headerY = py + 9;
-            for (int row = 0; row < 7; row++) {
-                int half = 3 - Math.abs(row - 3);
-                g.fill(px + 14 - half, headerY + row + 1, px + 14 + half + 1, headerY + row + 2, accent);
-            }
-            g.text(font, "Binds", px + 26, headerY + 1, WHITE, false);
-            g.text(font, "LMB: bind  |  RMB: clear  |  M3 supported",
-                px + 26 + font.width("Binds") + 12, headerY + 1, GRAY, false);
+            int headerY = py + 8;
+            roundRect(g, px + 11, headerY + 1, 3, 14, 1, accent);
+            drawLabel(g, font, "Keybinds", px + 18, centeredY(headerY, 16, font), WHITE, true);
+            drawLabel(g, font, "Click key: bind   |   Right-click: clear",
+                px + 68, centeredY(headerY, 16, font), GRAY, false);
+            drawDivider(g, px + 11, py + 28, panelW - 22, 42);
 
             nameRects.clear();
             boxRects.clear();
 
-            int gridTop = py + 30;
+            int gridTop = py + 33;
             int padX = 12;
             int gapX = 8;
             int cardW = (panelW - padX * 2 - gapX) / cols;
@@ -3297,12 +3305,12 @@ public class VisualMod implements ClientModInitializer {
                 boolean hovered = mouseX >= cx && mouseX <= cx + cardW && mouseY >= cy && mouseY <= cy + rowH;
                 liquidGlass(g, cx, cy, cardW, rowH, 5, Math.min(180, glassBaseAlpha() + 15), hovered, false);
                 if (on) {
-                    g.fill(cx + 1, cy + 3, cx + 2, cy + rowH - 3, accA());
+                    roundRect(g, cx + 4, cy + 4, 2, rowH - 8, 1, accA());
                 }
-                int textY = cy + (rowH - 8) / 2;
-                g.text(font, f.title, cx + 8, textY, on || hovered ? WHITE : GRAY, false);
+                int textY = centeredY(cy, rowH, font);
+                drawLabel(g, font, f.title, cx + 10, textY, on || hovered ? WHITE : GRAY, on);
 
-                int bw = 48;
+                int bw = 50;
                 int bh = rowH - 4;
                 int bx = cx + cardW - bw - 3;
                 int by = cy + 2;
@@ -3313,16 +3321,17 @@ public class VisualMod implements ClientModInitializer {
                 roundRect(g, bx, by, bw, bh, 4, boxCol);
                 String label = capturing ? "..." : keyName(bound);
                 int labelCol = capturing ? DARK : (bound != 0 ? WHITE : GRAY);
-                g.text(font, label, bx + (bw - font.width(label)) / 2, by + (bh - 8) / 2, labelCol, false);
+                drawLabel(g, font, label, bx + (bw - font.width(label)) / 2, centeredY(by, bh, font), labelCol, false);
 
                 nameRects.add(new int[] {cx, cy, cardW - bw - 6, rowH});
                 boxRects.add(new int[] {bx, by, bw, bh});
             }
 
+            drawDivider(g, px + 11, py + panelH - 17, panelW - 22, 34);
             String foot = capturingId != null
-                ? "Press a key or M3...   ESC cancel"
-                : "ESC close  |  R-Shift: Click GUI";
-            g.text(font, foot, px + 12, py + panelH - 12, capturingId != null ? WHITE : GRAY, false);
+                ? "Press any key or M3...   ESC to cancel"
+                : "ESC to return   |   R-Shift: Visuals menu";
+            drawLabel(g, font, foot, px + 12, py + panelH - 13, capturingId != null ? WHITE : GRAY, false);
 
             boolean down = isLeftDown(minecraft);
             if (down && !leftWasDown) {
@@ -3387,12 +3396,12 @@ public class VisualMod implements ClientModInitializer {
 
     private static String hudName(String id) {
         switch (id) {
-            case "pills": return "Info Pills";
-            case "compass": return "Compass";
-            case "modules": return "Modules";
-            case "armor": return "Armor HUD";
-            case "target": return "Target HUD";
-            case "potions": return "Potions";
+            case "pills": return "FPS & Coords";
+            case "compass": return "Compass Bar";
+            case "modules": return "Active List";
+            case "armor": return "Armor & Hands";
+            case "target": return "Target Info";
+            case "potions": return "Effects HUD";
             default: return "Keystrokes";
         }
     }
@@ -3445,7 +3454,7 @@ public class VisualMod implements ClientModInitializer {
         private final int[] doneBtn = new int[4];
 
         private HudMoveScreen() {
-            super(Component.literal("Move HUD"));
+            super(Component.literal("Edit HUD Layout"));
         }
 
         @Override
@@ -3519,7 +3528,7 @@ public class VisualMod implements ClientModInitializer {
             b[3] = h;
             boolean hov = hit(b, mx, my);
             liquidGlass(g, x, y, w, h, 4, hov ? 185 : 120, hov, false);
-            g.text(font, label, x + (w - font.width(label)) / 2, y + (h - 8) / 2, WHITE, false);
+            drawLabel(g, font, label, x + (w - font.width(label)) / 2, centeredY(y, h, font), WHITE, false);
         }
 
         @Override
@@ -3543,19 +3552,19 @@ public class VisualMod implements ClientModInitializer {
 
                 String label = hudName(id);
                 int lw = font.width(label);
-                int ly = r[1] - 11 >= 0 ? r[1] - 11 : r[1] + r[3] + 2;
+                int ly = r[1] - 12 >= 0 ? r[1] - 12 : r[1] + r[3] + 2;
                 int lx = Math.max(2, Math.min(sw - lw - 6, r[0]));
-                liquidGlass(g, lx - 2, ly - 1, lw + 6, 11, 3, 170, selected, false);
-                g.text(font, label, lx + 1, ly, selected ? WHITE : GRAY, false);
+                liquidGlass(g, lx - 2, ly - 1, lw + 6, 12, 3, 170, selected, false);
+                drawLabel(g, font, label, lx + 1, centeredY(ly - 1, 12, font), selected ? WHITE : GRAY, false);
             }
 
             String hint1 = "Drag with LMB   |   RMB: reset element   |   Tab: select   |   Arrows: move";
             int hw = font.width(hint1);
             int hy = sh - 46;
-            liquidGlass(g, (sw - hw) / 2 - 8, hy - 5, hw + 16, 15, 5, 165, false, false);
-            g.text(font, hint1, (sw - hw) / 2, hy - 1, WHITE, false);
-            button(g, font, resetBtn, sw / 2 - 84, sh - 26, 78, 15, "Reset All", mouseX, mouseY);
-            button(g, font, doneBtn, sw / 2 + 6, sh - 26, 78, 15, "Done", mouseX, mouseY);
+            liquidGlass(g, (sw - hw) / 2 - 8, hy - 5, hw + 16, 16, 5, 165, false, false);
+            drawLabel(g, font, hint1, (sw - hw) / 2, centeredY(hy - 5, 16, font), WHITE, false);
+            button(g, font, resetBtn, sw / 2 - 84, sh - 26, 78, 16, "Reset All", mouseX, mouseY);
+            button(g, font, doneBtn, sw / 2 + 6, sh - 26, 78, 16, "Done", mouseX, mouseY);
 
             boolean down = isLeftDown(mc);
             if (down && !leftWasDown) {
@@ -3625,7 +3634,7 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ конфиги (слоты)
+    // ------------------------------------------------------------------ пресеты (слоты)
 
     private static final int CONFIG_SLOTS = 6;
 
@@ -3686,7 +3695,7 @@ public class VisualMod implements ClientModInitializer {
             Path path = configSlotPath(slot);
             Files.createDirectories(path.getParent());
             try (OutputStream out = Files.newOutputStream(path)) {
-                p.store(out, "VisualMod config " + slot);
+                p.store(out, "VisualMod preset " + slot);
             }
             return true;
         } catch (Exception ex) {
