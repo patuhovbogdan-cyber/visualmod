@@ -339,7 +339,7 @@ public class VisualMod implements ClientModInitializer {
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.thundervisual.menu", InputConstants.KEY_RSHIFT, category));
         bindsKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.thundervisual.binds", InputConstants.KEY_RCTRL, category));
+            new KeyMapping("key.thundervisual.binds", InputConstants.KEY_RCONTROL, category));
         pearlKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.thundervisual.click_pearl", InputConstants.UNKNOWN.getValue(), category));
 
@@ -1567,7 +1567,7 @@ public class VisualMod implements ClientModInitializer {
         while (menuKey.consumeClick()) {
             openMenuNextTick = true;
         }
-        boolean ctrlDown = rawKeyDown(mc, InputConstants.KEY_LCTRL);
+        boolean ctrlDown = rawKeyDown(mc, InputConstants.KEY_LCONTROL);
         if (ctrlDown && !ctrlWas) {
             openBindsNextTick = true;
         }
