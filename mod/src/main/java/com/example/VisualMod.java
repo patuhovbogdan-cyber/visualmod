@@ -78,6 +78,7 @@ public class VisualMod implements ClientModInitializer {
     private static final int RED = 0xFFF87171;
 
     private static final int MOUSE_M3 = 1000;
+    private static final int MAX_SAFE_KEY = 342;
 
     private static final String[] PALETTE_NAMES = {"Thunder", "Sunset", "Ocean", "Emerald", "Crimson", "Ice"};
     private static final int[][] PALETTES = {
@@ -321,12 +322,12 @@ public class VisualMod implements ClientModInitializer {
         boolean dirtyBinds = false;
         if (!binds.containsKey("_swapAlt")) {
             binds.put("_swapAlt", 1);
-            binds.put("swap", 342);
+            binds.put("swap", InputConstants.KEY_LALT);
             dirtyBinds = true;
         }
         if (!binds.containsKey("_triggerR")) {
             binds.put("_triggerR", 1);
-            binds.put("trigger", 82);
+            binds.put("trigger", InputConstants.KEY_R);
             dirtyBinds = true;
         }
         if (dirtyBinds) {
@@ -338,9 +339,9 @@ public class VisualMod implements ClientModInitializer {
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.thundervisual.menu", InputConstants.KEY_RSHIFT, category));
         bindsKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.thundervisual.binds", 345, category));
+            new KeyMapping("key.thundervisual.binds", InputConstants.KEY_RCTRL, category));
         pearlKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.thundervisual.click_pearl", -1, category));
+            new KeyMapping("key.thundervisual.click_pearl", InputConstants.UNKNOWN.getValue(), category));
 
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
@@ -435,29 +436,24 @@ public class VisualMod implements ClientModInitializer {
     private static void drawNavIcon(GuiGraphicsExtractor g, int index, int x, int y, int color, int accent) {
         switch (index) {
             case 0:
-                // Молния (All / Thunder)
                 drawLightningIcon(g, x, y, accent);
                 break;
             case 1:
-                // Мир / камера (World & View)
                 frame(g, x + 1, y + 2, x + 10, y + 10, 1, color);
                 g.fill(x + 2, y + 6, x + 9, y + 7, accent);
                 g.fill(x + 5, y + 3, x + 6, y + 9, color);
                 break;
             case 2:
-                // Экран (HUD)
                 frame(g, x + 1, y + 2, x + 10, y + 9, 1, color);
                 g.fill(x + 2, y + 3, x + 9, y + 4, accent);
                 g.fill(x + 2, y + 5, x + 7, y + 6, color);
                 break;
             case 3:
-                // Инструменты (Tools)
                 g.fill(x + 2, y + 2, x + 5, y + 5, accent);
                 g.fill(x + 4, y + 4, x + 6, y + 6, color);
                 g.fill(x + 6, y + 6, x + 9, y + 9, color);
                 break;
             default:
-                // Пресеты (Presets)
                 g.fill(x + 2, y + 2, x + 9, y + 4, accent);
                 g.fill(x + 2, y + 5, x + 9, y + 7, color);
                 g.fill(x + 2, y + 8, x + 9, y + 10, withAlpha(color, 160));
@@ -583,7 +579,12 @@ public class VisualMod implements ClientModInitializer {
 
     // ------------------------------------------------------------------ клавиши для биндов
 
+    private static boolean isSafeKeyCode(int key) {
+        return key == MOUSE_M3 || (key >= 32 && key <= MAX_SAFE_KEY);
+    }
+
     private static boolean rawKeyDown(Minecraft mc, int key) {
+        if (mc == null || !isSafeKeyCode(key)) return false;
         if (key == MOUSE_M3) return isMiddleDown(mc);
         try {
             if (!isKeyDownResolved) {
@@ -600,6 +601,7 @@ public class VisualMod implements ClientModInitializer {
             }
             if (isKeyDownMethod == null) return false;
             Object win = mc.getWindow();
+            if (win == null) return false;
             if (isKeyDownNeedsHandle) {
                 if (windowHandleCache == 0L) {
                     for (String n : new String[] {"handle", "getWindow", "window", "address"}) {
@@ -617,7 +619,7 @@ public class VisualMod implements ClientModInitializer {
                 return (Boolean) isKeyDownMethod.invoke(null, windowHandleCache, key);
             }
             return (Boolean) isKeyDownMethod.invoke(null, win, key);
-        } catch (Throwable t) {
+        } catch (Throwable ignored) {
             return false;
         }
     }
@@ -682,7 +684,7 @@ public class VisualMod implements ClientModInitializer {
             capturingId = null;
             return;
         }
-        for (int k = 32; k <= 348; k++) {
+        for (int k = 32; k <= MAX_SAFE_KEY; k++) {
             if (k == 256 || k == 261 || k == 259) continue;
             if (rawKeyDown(mc, k)) {
                 binds.put(capturingId, k);
@@ -697,7 +699,7 @@ public class VisualMod implements ClientModInitializer {
         boolean canRun = mc.player != null && getCurrentScreen(mc) == null;
         for (Feature f : features()) {
             Integer key = binds.get(f.id);
-            if (key == null || key == 0) {
+            if (key == null || key == 0 || !isSafeKeyCode(key)) {
                 bindDown.put(f.id, false);
                 continue;
             }
@@ -1565,7 +1567,7 @@ public class VisualMod implements ClientModInitializer {
         while (menuKey.consumeClick()) {
             openMenuNextTick = true;
         }
-        boolean ctrlDown = rawKeyDown(mc, 345);
+        boolean ctrlDown = rawKeyDown(mc, InputConstants.KEY_LCTRL);
         if (ctrlDown && !ctrlWas) {
             openBindsNextTick = true;
         }
@@ -2888,7 +2890,7 @@ public class VisualMod implements ClientModInitializer {
                 boolean d = rawKeyDown(mc, k);
                 if (d && !keyEdgeWas[k]) {
                     char ch = (char) k;
-                    boolean shift = rawKeyDown(mc, 340) || rawKeyDown(mc, 344);
+                    boolean shift = rawKeyDown(mc, 340) || rawKeyDown(mc, MAX_SAFE_KEY);
                     if (searchQuery.length() < 24) {
                         searchQuery += shift ? ch : Character.toLowerCase(ch);
                         scrollY = 0;
@@ -3020,7 +3022,6 @@ public class VisualMod implements ClientModInitializer {
             int sw = width;
             int sh = height;
 
-            // Тёмный фон с мягкими частицами в стиле референса
             g.fill(0, 0, sw, sh, 0xCC090A0D);
             drawFloatingParticles(g, sw, sh);
 
@@ -3031,7 +3032,6 @@ public class VisualMod implements ClientModInitializer {
 
             cardSurface(g, px, py, panelW, panelH, 10, 215, false, false);
 
-            // Левый вертикальный сайдбар с иконками разделов и молнией Thunder Visual
             int railW = 36;
             int railX = px + 6;
             int railY = py + 6;
@@ -3065,7 +3065,6 @@ public class VisualMod implements ClientModInitializer {
                 catRects.add(new int[] {ix, iy, iw, navH, i});
             }
 
-            // Правая область контента
             int contentX = railX + railW + 10;
             int contentW = (px + panelW - 8) - contentX;
 
@@ -3076,7 +3075,6 @@ public class VisualMod implements ClientModInitializer {
             String foundLabel = (hasSearch ? "Found: " : "Modules: ") + entries.size();
             drawText(g, font, foundLabel, contentX + 2, headerY + 13, GRAY, false);
 
-            // Поисковая строка справа вверху
             int searchW = Math.min(156, Math.max(96, contentW / 3));
             int searchH = 18;
             int searchX = contentX + contentW - searchW;
@@ -3142,7 +3140,6 @@ public class VisualMod implements ClientModInitializer {
             drawText(g, font, fitText(font, footer, contentW - 4), contentX + 2, py + panelH - 13,
                 recentMsg ? GREEN : GRAY, false);
 
-            // Всплывающая подсказка при наведении на карточку (в стиле референса)
             if (hoveredEntry != null && openFeature == null && popupRect == null) {
                 drawHoverTooltip(g, font, hoveredEntry, mouseX, mouseY, px, py, panelW, panelH);
             }
@@ -3567,7 +3564,7 @@ public class VisualMod implements ClientModInitializer {
                 int by = cy + 2;
                 boolean capturing = f.id.equals(capturingId);
                 Integer key = binds.get(f.id);
-                int bound = key == null ? 0 : key;
+                int bound = (key == null || !isSafeKeyCode(key)) ? 0 : key;
                 int boxCol = capturing ? pulse(0) : (bound != 0 ? trackOn() : TOGGLE_OFF_TRACK);
                 roundRect(g, bx, by, bw, bh, 4, boxCol);
                 String label = capturing ? "..." : keyName(bound);
@@ -3865,7 +3862,7 @@ public class VisualMod implements ClientModInitializer {
                 }
                 selId = IDS[(idx + 1) % IDS.length];
             }
-            int step = (rawKeyDown(mc, 340) || rawKeyDown(mc, 344)) ? 5 : 1;
+            int step = (rawKeyDown(mc, 340) || rawKeyDown(mc, MAX_SAFE_KEY)) ? 5 : 1;
             int ddx = 0;
             int ddy = 0;
             if (repeat(mc, 263)) ddx -= step;
@@ -4113,7 +4110,7 @@ public class VisualMod implements ClientModInitializer {
             for (String id : props.stringPropertyNames()) {
                 try {
                     int k = Integer.parseInt(props.getProperty(id).trim());
-                    if (k != 0) binds.put(id, k);
+                    if (k != 0 && isSafeKeyCode(k)) binds.put(id, k);
                 } catch (NumberFormatException ignored) {
                 }
             }
