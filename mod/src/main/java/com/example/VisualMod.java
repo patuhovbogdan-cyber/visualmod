@@ -13,6 +13,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.player.LocalPlayer;
@@ -36,6 +37,7 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.lwjgl.BufferUtils;
+import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL20;
 
@@ -291,9 +293,6 @@ public class VisualMod implements ClientModInitializer {
     private static final Map<String, Boolean> bindDown = new HashMap<>();
     private static String capturingId = null;
     private static long captureStart = 0L;
-    private static Method isKeyDownMethod = null;
-    private static boolean isKeyDownResolved = false;
-    private static boolean isKeyDownNeedsHandle = false;
     private static long windowHandleCache = 0L;
 
     // Информация о существе под прицелом
@@ -770,41 +769,37 @@ public class VisualMod implements ClientModInitializer {
 
     // ------------------------------------------------------------------ клавиши для биндов
 
+    private static long getWindowHandle(Minecraft mc) {
+        if (windowHandleCache != 0L) return windowHandleCache;
+        try {
+            Object win = mc.getWindow();
+            if (win == null) return 0L;
+            for (String n : new String[] {"handle", "getWindow", "window", "address"}) {
+                try {
+                    Method hm = win.getClass().getMethod(n);
+                    if (hm.getParameterCount() == 0 && hm.getReturnType() == long.class) {
+                        long h = (Long) hm.invoke(win);
+                        if (h != 0L) {
+                            windowHandleCache = h;
+                            return h;
+                        }
+                    }
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0L;
+    }
+
     /** Нажата ли клавиша с кодом GLFW (или колёсико мыши, если key == MOUSE_M3). */
     private static boolean rawKeyDown(Minecraft mc, int key) {
         if (key == MOUSE_M3) return isMiddleDown(mc);
+        if (key < 32 || key > GLFW.GLFW_KEY_LAST) return false;
         try {
-            if (!isKeyDownResolved) {
-                isKeyDownResolved = true;
-                for (Method m : InputConstants.class.getMethods()) {
-                    if (m.getName().equals("isKeyDown") && m.getParameterCount() == 2
-                        && Modifier.isStatic(m.getModifiers())
-                        && m.getParameterTypes()[1] == int.class) {
-                        isKeyDownMethod = m;
-                        isKeyDownNeedsHandle = m.getParameterTypes()[0] == long.class;
-                        break;
-                    }
-                }
-            }
-            if (isKeyDownMethod == null) return false;
-            Object win = mc.getWindow();
-            if (isKeyDownNeedsHandle) {
-                if (windowHandleCache == 0L) {
-                    for (String n : new String[] {"handle", "getWindow", "window", "address"}) {
-                        try {
-                            Method hm = win.getClass().getMethod(n);
-                            if (hm.getParameterCount() == 0 && hm.getReturnType() == long.class) {
-                                windowHandleCache = (Long) hm.invoke(win);
-                                if (windowHandleCache != 0L) break;
-                            }
-                        } catch (NoSuchMethodException ignored) {
-                        }
-                    }
-                }
-                if (windowHandleCache == 0L) return false;
-                return (Boolean) isKeyDownMethod.invoke(null, windowHandleCache, key);
-            }
-            return (Boolean) isKeyDownMethod.invoke(null, win, key);
+            long handle = getWindowHandle(mc);
+            if (handle == 0L) return false;
+            return GLFW.glfwGetKey(handle, key) == GLFW.GLFW_PRESS;
         } catch (Throwable t) {
             return false;
         }
@@ -1771,7 +1766,13 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
+    private static boolean isLoadingWorld(Minecraft mc) {
+        return getCurrentScreen(mc) instanceof LevelLoadingScreen;
+    }
+
     private static void tick(Minecraft mc) {
+        if (mc == null || isLoadingWorld(mc)) return;
+
         if (closeEditorNextTick) {
             closeEditorNextTick = false;
             Object cur = getCurrentScreen(mc);
@@ -1874,6 +1875,7 @@ public class VisualMod implements ClientModInitializer {
 
     private static void extractHud(GuiGraphicsExtractor g, DeltaTracker tickCounter) {
         Minecraft mc = Minecraft.getInstance();
+        if (mc == null || isLoadingWorld(mc)) return;
         LocalPlayer p = mc.player;
         if (p == null || mc.level == null) return;
 
