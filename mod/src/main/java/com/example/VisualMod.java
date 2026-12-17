@@ -59,11 +59,10 @@ import java.util.Properties;
 import java.util.function.BooleanSupplier;
 
 /**
- * Меню в стиле современного тёмного лаунчера/клиента (боковая навигация, Accent color, Surface, Sound).
+ * Меню в стиле прошлого шага + старый HUD с перемещением (HudMoveScreen).
  * Меню: Правый Shift. Бинды: Правый Ctrl.
  */
 public class VisualMod implements ClientModInitializer {
-    // Палитра окна в стиле скриншота (ARGB)
     private static final int BACKDROP_DIM = 0x8A080B10;
     private static final int WINDOW_BG = 0xF711151E;
     private static final int SIDEBAR_BG = 0xFA0E121A;
@@ -86,28 +85,23 @@ public class VisualMod implements ClientModInitializer {
     private static final int MAX_SAFE_KEY = 346;
     private static final String MARKER_TEXT = "FT";
 
-    // Страницы акцентных цветов (2 страницы по 6 карточек, как на скриншоте: < 2/2 >)
     private static final String[] ACCENT_NAMES = {
-        // Страница 1
         "Sky", "Rose", "Aqua", "Berry", "Amber", "Slate",
-        // Страница 2 (как на скриншоте)
         "Aurora", "Neon", "Sunset", "Glacier", "Ember", "Orchid"
     };
     private static final int[][] ACCENT_PAIRS = {
-        // Страница 1
         {0xFF38BDF8, 0xFF60A5FA},
         {0xFFFB7185, 0xFFF472B6},
         {0xFF22D3EE, 0xFF34D399},
         {0xFFC084FC, 0xFFF472B6},
         {0xFFFBBF24, 0xFFFB923C},
         {0xFF94A3B8, 0xFF64748B},
-        // Страница 2
-        {0xFF4ADE80, 0xFF818CF8}, // Aurora: мятно-зелёный + мягкий сиренево-синий
-        {0xFF60A5FA, 0xFFF472B6}, // Neon: голубой + ярко-розовый
-        {0xFFFBBF24, 0xFFFB7185}, // Sunset: тёплый жёлтый + кораллово-розовый
-        {0xFF38BDF8, 0xFF93C5FD}, // Glacier: ледяной голубой + светло-синий
-        {0xFFFB923C, 0xFFF43F5E}, // Ember: оранжевый + малиново-красный
-        {0xFFC084FC, 0xFFF9A8D4}  // Orchid: фиолетовый + нежно-розовый
+        {0xFF4ADE80, 0xFF818CF8},
+        {0xFF60A5FA, 0xFFF472B6},
+        {0xFFFBBF24, 0xFFFB7185},
+        {0xFF38BDF8, 0xFF93C5FD},
+        {0xFFFB923C, 0xFFF43F5E},
+        {0xFFC084FC, 0xFFF9A8D4}
     };
 
     private static final String[] SOUND_PACKS = {"BlackBerry", "Glass", "Minimal", "Soft"};
@@ -172,8 +166,7 @@ public class VisualMod implements ClientModInitializer {
     }
 
     static {
-        // Appearance (акценты, Surface, Sound)
-        reg("theme", Setting.choice("theme.palette", "Accent color", ACCENT_NAMES, 7)); // 7 = Neon на 2-й странице
+        reg("theme", Setting.choice("theme.palette", "Accent color", ACCENT_NAMES, 7));
         reg("theme", Setting.toggle("theme.blur", "Background blur", true));
         reg("theme", Setting.toggle("theme.liquid", "LiquidGlass", false));
         reg("theme", Setting.slider("theme.fps_limit", "FPS Limit", 60, 360, 144, " FPS"));
@@ -183,7 +176,6 @@ public class VisualMod implements ClientModInitializer {
         reg("theme", Setting.slider("theme.opacity", "Panel opacity", 25, 100, 88, "%"));
         reg("theme", Setting.slider("theme.speed", "Accent wave", 0, 5, 2, "x"));
 
-        // Модули
         reg("zoom", Setting.slider("zoom.fov", "Zoom FOV", 10, 70, 30, ""));
 
         reg("hitbox", Setting.slider("hitbox.range", "Range", 3, 12, 6, " m"));
@@ -300,14 +292,14 @@ public class VisualMod implements ClientModInitializer {
     private static boolean isKeyDownNeedsHandle = false;
     private static long windowHandleCache = 0L;
 
-    // Информация о существе под прицелом
+    // Target HUD
     private static LivingEntity targetEntity = null;
     private static LivingEntity shownFor = null;
     private static long targetSeenAt = 0;
     private static double targetAlpha = 0.0;
     private static double shownHealth = 0.0;
 
-    // Подсветка цели при подходе
+    // Target Aura ESP
     private static LivingEntity nearbyTarget = null;
     private static double boxAlpha = 0.0;
 
@@ -319,7 +311,7 @@ public class VisualMod implements ClientModInitializer {
     private static final Deque<Long> LEFT_CLICKS = new ArrayDeque<>();
     private static final Deque<Long> RIGHT_CLICKS = new ArrayDeque<>();
 
-    // Смещения элементов HUD
+    // Смещения элементов HUD и актуальные прямоугольники для перетаскивания
     private static final Map<String, int[]> offsets = new LinkedHashMap<>();
     private static final Map<String, int[]> LIVE = new HashMap<>();
     private static final Map<String, Long> LIVE_AT = new HashMap<>();
@@ -1515,7 +1507,6 @@ public class VisualMod implements ClientModInitializer {
         g.fill(r - th, b - len, r, b, c);
     }
 
-    /** Рисует круг из горизонтальных полосок (для пресетов Accent color на скриншоте). */
     private static void fillCircle(GuiGraphicsExtractor g, int cx, int cy, int r, int argb) {
         for (int dy = -r; dy <= r; dy++) {
             double span = Math.sqrt(Math.max(0.0, r * r - dy * dy));
@@ -1524,7 +1515,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    /** Тумблер в стиле скриншота (овал с белым кругляшком). */
     private static void drawPillSwitch(GuiGraphicsExtractor g, int x, int y, int w, int h, boolean on) {
         int r = h / 2;
         int trackCol = on ? switchOnTrack() : SWITCH_OFF_BG;
@@ -1540,7 +1530,7 @@ public class VisualMod implements ClientModInitializer {
         fillCircle(g, kcx, kcy, kr, on ? WHITE : SWITCH_KNOB_OFF);
     }
 
-    // ------------------------------------------------------------------ HUD
+    // ------------------------------------------------------------------ старый HUD
 
     private static void extractHud(GuiGraphicsExtractor g, DeltaTracker tickCounter) {
         Minecraft mc = Minecraft.getInstance();
@@ -1862,7 +1852,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // 1. Статус-бар: FPS + Ping и XYZ + Direction + Time
     private static void drawPills(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
         Font font = mc.font;
         int fps = mc.getFps();
@@ -1919,7 +1908,6 @@ public class VisualMod implements ClientModInitializer {
         frame(g, x, y, x + w, y + h, 1, a(BORDER_SUBTLE));
     }
 
-    // 2. Компас сверху по центру
     private static void drawCompass(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
         Font font = mc.font;
         int[] o = off("compass");
@@ -1952,7 +1940,6 @@ public class VisualMod implements ClientModInitializer {
         g.fill(cx, y + h - 5, cx + 1, y + h - 1, a(pulse(0)));
     }
 
-    // 3. Список активных модулей справа сверху
     private static void drawModules(GuiGraphicsExtractor g, Minecraft mc) {
         Font font = mc.font;
         List<String> list = new ArrayList<>();
@@ -1987,7 +1974,6 @@ public class VisualMod implements ClientModInitializer {
         live("modules", screenW - 8 - maxW + o[0], startY, maxW, Math.max(14, y - 1 - startY));
     }
 
-    // 4. Экипировка и руки справа снизу
     private static void drawArmorHud(GuiGraphicsExtractor g, Minecraft mc, LocalPlayer p) {
         Font font = mc.font;
         ItemStack[] stacks = {
@@ -2042,7 +2028,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // 5. Карточка цели под прицелом
     private static Method faceMethod = null;
     private static boolean faceLooked = false;
 
@@ -2163,7 +2148,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // 6. Активные эффекты зелий
     private static final class PotionEntry {
         String name = "Effect";
         String path = null;
@@ -2414,7 +2398,6 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // 7. Keystrokes (WASD + мышь + CPS + пробел)
     private static void updateKeys(Minecraft mc) {
         if (!keyMapsLoaded) {
             keyMapsLoaded = true;
@@ -2514,11 +2497,11 @@ public class VisualMod implements ClientModInitializer {
         keyBox(g, font, x0, y, totalW, spaceH, "", keyAmt[4]);
     }
 
-    // ------------------------------------------------------------------ новое меню (в стиле скриншота)
+    // ------------------------------------------------------------------ меню (из прошлого шага)
 
     private static final class HitAction {
         final int x, y, w, h;
-        final int buttonMask; // 0 = LMB, 1 = RMB, -1 = любой
+        final int buttonMask;
         final Runnable onClick;
 
         HitAction(int x, int y, int w, int h, int buttonMask, Runnable onClick) {
@@ -2537,12 +2520,11 @@ public class VisualMod implements ClientModInitializer {
     }
 
     private static final class ModMenuScreen extends Screen {
-        // Вкладки левой панели
         private static final int TAB_MODULES = 0;
         private static final int TAB_COMBAT = 1;
         private static final int TAB_VISUAL = 2;
         private static final int TAB_HUD = 3;
-        private static final int TAB_APPEARANCE = 4; // экран как на скриншоте
+        private static final int TAB_APPEARANCE = 4;
         private static final int TAB_PRESETS = 5;
 
         private static final String[] TAB_TITLES = {
@@ -2550,7 +2532,7 @@ public class VisualMod implements ClientModInitializer {
         };
 
         private int activeTab = TAB_APPEARANCE;
-        private int accentPage = 1; // 0 = 1/2, 1 = 2/2 (по умолчанию 2/2 как на скриншоте)
+        private int accentPage = 1;
         private int confirmDelSlot = -1;
         private long confirmDelAt = 0L;
         private String statusMsg = "";
@@ -2596,12 +2578,10 @@ public class VisualMod implements ClientModInitializer {
             int topH = 26;
             int sideW = 34;
 
-            // Затемнение и основное окно
             g.fill(0, 0, width, height, BACKDROP_DIM);
             g.fill(wx, wy, wx + winW, wy + winH, WINDOW_BG);
             frame(g, wx, wy, wx + winW, wy + winH, 1, BORDER_SUBTLE);
 
-            // Верхний бар: логотип, заголовок, кнопка закрытия [X]
             g.fill(wx, wy, wx + winW, wy + topH, SIDEBAR_BG);
             g.fill(wx, wy + topH, wx + winW, wy + topH + 1, BORDER_SUBTLE);
 
@@ -2622,7 +2602,6 @@ public class VisualMod implements ClientModInitializer {
             g.text(font, "x", closeX + (closeSize - font.width("x")) / 2, closeY + (closeSize - 8) / 2 + 1, WHITE, false);
             addHit(closeX, closeY, closeSize, closeSize, -1, this::onClose);
 
-            // Левая колонка иконок-вкладок
             int bodyY = wy + topH + 1;
             int bodyH = winH - (topH + 1);
             g.fill(wx, bodyY, wx + sideW, wy + winH, SIDEBAR_BG);
@@ -2649,7 +2628,6 @@ public class VisualMod implements ClientModInitializer {
                 addHit(ix, iy, iw, ih, 0, () -> activeTab = tabIdx);
             }
 
-            // Рабочая область справа от боковой панели
             int cx0 = wx + sideW + 14;
             int cw = winW - sideW - 28;
             int cy0 = bodyY + 12;
@@ -2664,7 +2642,6 @@ public class VisualMod implements ClientModInitializer {
                 renderModulesTab(g, font, cx0, cy0, cw, bodyH - 22, mouseX, mouseY, activeTab);
             }
 
-            // Обработка кликов мыши
             boolean down = isLeftDown(minecraft);
             if (down && !leftWasDown) {
                 fireClick(mouseX, mouseY, 0);
@@ -2692,45 +2669,43 @@ public class VisualMod implements ClientModInitializer {
 
         private void drawSidebarIcon(GuiGraphicsExtractor g, int tab, int cx, int cy, int col) {
             switch (tab) {
-                case TAB_MODULES: // сетка 2x2
+                case TAB_MODULES:
                     g.fill(cx - 5, cy - 5, cx - 1, cy - 1, col);
                     g.fill(cx + 1, cy - 5, cx + 5, cy - 1, col);
                     g.fill(cx - 5, cy + 1, cx - 1, cy + 5, col);
                     g.fill(cx + 1, cy + 1, cx + 5, cy + 5, col);
                     break;
-                case TAB_COMBAT: // перекрестие / меч
+                case TAB_COMBAT:
                     g.fill(cx - 5, cy, cx + 5, cy + 1, col);
                     g.fill(cx, cy - 5, cx + 1, cy + 5, col);
                     frame(g, cx - 3, cy - 3, cx + 3, cy + 3, 1, col);
                     break;
-                case TAB_VISUAL: // глаз / рамка
+                case TAB_VISUAL:
                     frame(g, cx - 5, cy - 3, cx + 5, cy + 3, 1, col);
                     fillCircle(g, cx, cy, 2, col);
                     break;
-                case TAB_HUD: // слои / окна
+                case TAB_HUD:
                     frame(g, cx - 5, cy - 4, cx + 2, cy + 2, 1, col);
                     frame(g, cx - 2, cy - 1, cx + 5, cy + 5, 1, col);
                     break;
-                case TAB_APPEARANCE: // звезда /sparkles (как на скриншоте)
+                case TAB_APPEARANCE:
                     g.fill(cx, cy - 6, cx + 1, cy + 6, col);
                     g.fill(cx - 6, cy, cx + 6, cy + 1, col);
                     g.fill(cx - 3, cy - 3, cx + 3, cy + 3, col);
                     break;
-                default: // папка / пресеты
+                default:
                     frame(g, cx - 5, cy - 4, cx + 5, cy + 4, 1, col);
                     g.fill(cx - 5, cy - 5, cx + 1, cy - 4, col);
                     break;
             }
         }
 
-        // --- Вкладка Appearance (1-в-1 по композиции со скриншота) ---
         private void renderAppearanceTab(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
                                          int mx, int my) {
             g.text(font, "Appearance", x, y, WHITE, true);
             int subY = y + 15;
             g.text(font, "Accent color", x, subY, GRAY, false);
 
-            // Пагинация справа: < 2/2 >
             int navBtnW = 14;
             int navBtnH = 14;
             int rightX = x + w;
@@ -2755,7 +2730,6 @@ public class VisualMod implements ClientModInitializer {
             g.text(font, ">", nextX + (navBtnW - font.width(">")) / 2, navY + 3, WHITE, false);
             addHit(nextX, navY, navBtnW, navBtnH, 0, () -> accentPage = (accentPage + 1) % 2);
 
-            // Сетка 3x2 карточек акцентных цветов
             int gridY = subY + 15;
             int cols = 3;
             int gapX = 10;
@@ -2777,7 +2751,6 @@ public class VisualMod implements ClientModInitializer {
                 g.fill(cx, cy, cx + cardW, cy + cardH, isSel ? CARD_HOVER : (hov ? CARD_HOVER : CARD_BG));
                 frame(g, cx, cy, cx + cardW, cy + cardH, 1, isSel ? BORDER_ACTIVE : (hov ? 0x6094A3B8 : BORDER_SUBTLE));
 
-                // Два перекрывающихся круга слева
                 int c1x = cx + 14;
                 int c2x = cx + 23;
                 int cyMid = cy + cardH / 2;
@@ -2785,7 +2758,6 @@ public class VisualMod implements ClientModInitializer {
                 fillCircle(g, c1x, cyMid, rad, ACCENT_PAIRS[idx][0]);
                 fillCircle(g, c2x, cyMid, rad, ACCENT_PAIRS[idx][1]);
 
-                // Галочка внутри выбранного круга (как на скриншоте)
                 if (isSel) {
                     g.text(font, "v", c1x - font.width("v") / 2, cyMid - 4, INK_DARK, true);
                 }
@@ -2799,19 +2771,16 @@ public class VisualMod implements ClientModInitializer {
                 });
             }
 
-            // Нижняя секция: две большие карточки бок о бок — Surface и Sound
             int secY = gridY + 2 * cardH + gapY + 10;
             int secH = Math.max(88, y + h - secY);
             int secGap = 12;
             int secW = (w - secGap) / 2;
 
-            // Левая карточка: Surface
             int surfX = x;
             g.fill(surfX, secY, surfX + secW, secY + secH, SECTION_BG);
             frame(g, surfX, secY, surfX + secW, secY + secH, 1, BORDER_SUBTLE);
             g.text(font, "Surface", surfX + 10, secY + 8, WHITE, true);
 
-            // Строка 1: Background blur
             int r1Y = secY + 23;
             int rowH = 21;
             boolean blurOn = S("theme.blur") == 1;
@@ -2829,7 +2798,6 @@ public class VisualMod implements ClientModInitializer {
                 onSettingChanged("theme");
             });
 
-            // Строка 2: LiquidGlass (выделенная плашка как на скриншоте)
             int r2Y = r1Y + rowH + 3;
             boolean liquidOn = S("theme.liquid") == 1;
             g.fill(surfX + 6, r2Y, surfX + secW - 6, r2Y + rowH, liquidOn ? 0x3260A5FA : 0x20FFFFFF);
@@ -2844,7 +2812,6 @@ public class VisualMod implements ClientModInitializer {
                 onSettingChanged("theme");
             });
 
-            // Строка 3: Limit / 144 FPS
             int fpsY = r2Y + rowH + 6;
             boolean limOn = S("theme.fps_limit_on") == 1;
             int fpsVal = S("theme.fps_limit");
@@ -2881,13 +2848,11 @@ public class VisualMod implements ClientModInitializer {
                 onSettingChanged("theme");
             });
 
-            // Правая карточка: Sound
             int sndX = x + secW + secGap;
             g.fill(sndX, secY, sndX + secW, secY + secH, SECTION_BG);
             frame(g, sndX, secY, sndX + secW, secY + secH, 1, BORDER_SUBTLE);
             g.text(font, "Sound", sndX + 10, secY + 8, WHITE, true);
 
-            // Строка 1: Modules -> BlackBerry + иконка обновления
             int sr1Y = secY + 25;
             String packName = SOUND_PACKS[Math.max(0, Math.min(SOUND_PACKS.length - 1, S("theme.sound_pack")))];
             g.text(font, "Modules", sndX + 12, sr1Y + 4, WHITE, false);
@@ -2915,7 +2880,6 @@ public class VisualMod implements ClientModInitializer {
                 onSettingChanged("theme");
             });
 
-            // Строка 2: Menu sounds + тумблер
             int sr2Y = secY + 51;
             boolean menuSndOn = S("theme.menu_sounds") == 1;
             g.text(font, "♪", sndX + 12, sr2Y + 4, GRAY, false);
@@ -2933,7 +2897,6 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        // --- Вкладка модулей / параметров ---
         private void renderModulesTab(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
                                       int mx, int my, int tab) {
             String title = tab == TAB_COMBAT ? "Combat & Swap" : (tab == TAB_VISUAL ? "Visuals" : "Modules");
@@ -3055,7 +3018,6 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        // --- Вкладка HUD ---
         private void renderHudTab(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
                                   int mx, int my) {
             g.text(font, "HUD Elements", x, y, WHITE, true);
@@ -3103,7 +3065,6 @@ public class VisualMod implements ClientModInitializer {
             addHit(x + btnW + 10, actY, btnW, btnH, 0, VisualMod::resetHudOffsets);
         }
 
-        // --- Вкладка Presets (слоты 1..6) ---
         private void renderPresetsTab(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
                                      int mx, int my) {
             g.text(font, "Presets", x, y, WHITE, true);
