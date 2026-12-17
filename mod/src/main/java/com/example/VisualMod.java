@@ -579,11 +579,15 @@ public class VisualMod implements ClientModInitializer {
 
     // ------------------------------------------------------------------ клавиши для биндов
 
+    private static InputConstants.Type keyboardType() {
+        return InputConstants.UNKNOWN.getType();
+    }
+
     private static boolean isSafeKeyCode(int key) {
         if (key == MOUSE_M3) return true;
         if (key <= 0 || key > 348) return false;
         try {
-            InputConstants.Key k = InputConstants.Type.KEYSYM.getOrCreate(key);
+            InputConstants.Key k = keyboardType().getOrCreate(key);
             return k != null && k != InputConstants.UNKNOWN;
         } catch (Throwable ignored) {
             return false;
@@ -594,7 +598,7 @@ public class VisualMod implements ClientModInitializer {
         if (mc == null || !isSafeKeyCode(key)) return false;
         if (key == MOUSE_M3) return isMiddleDown(mc);
         try {
-            InputConstants.Key inputKey = InputConstants.Type.KEYSYM.getOrCreate(key);
+            InputConstants.Key inputKey = keyboardType().getOrCreate(key);
             if (inputKey == InputConstants.UNKNOWN) return false;
 
             if (!isKeyDownResolved) {
