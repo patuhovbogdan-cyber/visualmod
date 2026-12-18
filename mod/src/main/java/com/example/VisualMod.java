@@ -372,7 +372,7 @@ public class VisualMod implements ClientModInitializer {
         bindsKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.binds", 345, category));
         pearlKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.visualmod.click_pearl", -1, category));
+            new KeyMapping("key.visualmod.click_pearl", InputConstants.UNKNOWN.getValue(), category));
 
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
