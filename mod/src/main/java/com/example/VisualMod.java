@@ -3092,7 +3092,6 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Render Tweaks", renderTweaks, VisualMod::toggleRenderTweaks, "tweaks"));
                 entries.add(new ToggleEntry("Keystrokes", keystrokes, VisualMod::toggleKeystrokes, "keys"));
                 entries.add(new ToggleEntry("World Tweaks", worldTweaks, VisualMod::toggleWorldTweaks, "world"));
-                entries.add(new ToggleEntry("TriggerBot", triggerBot, VisualMod::toggleTriggerBot, "trigger"));
             } else if (tab == 1) {
                 entries.add(new ToggleEntry("HUD Master", hud, VisualMod::toggleHudMaster, "theme"));
                 entries.add(new ToggleEntry("Pills (FPS / Coords)", showPills, VisualMod::togglePills, null));
@@ -3102,9 +3101,10 @@ public class VisualMod implements ClientModInitializer {
                 entries.add(new ToggleEntry("Target HUD", showTargetHud, VisualMod::toggleTargetHud, "target"));
                 entries.add(new ToggleEntry("Potions HUD", showPotions, VisualMod::togglePotions, "potions"));
             } else if (tab == 2) {
+                entries.add(new ToggleEntry("TriggerBot", triggerBot, VisualMod::toggleTriggerBot, "trigger"));
+            } else if (tab == 3) {
                 entries.add(new ToggleEntry("Click Pearl", clickPearl, VisualMod::toggleClickPearl, "pearl"));
                 entries.add(new ToggleEntry("Item Swap", itemSwap, VisualMod::toggleItemSwap, "swap"));
-                entries.add(new ToggleEntry("TriggerBot", triggerBot, VisualMod::toggleTriggerBot, "trigger"));
                 entries.add(new ToggleEntry("GLSL Shaders", glslShaders, VisualMod::toggleGlslShaders, "shader"));
                 entries.add(new ToggleEntry("Reload GLSL", false, VisualMod::reloadShaders, null));
                 entries.add(new ToggleEntry("Open Mod Folder", false, VisualMod::openModFolder, null));
@@ -3132,7 +3132,7 @@ public class VisualMod implements ClientModInitializer {
             int cols = 2;
             int cardH = 26;
             int gapY = 8;
-            int gridRows = tab == 3 ? 5 : Math.max(1, (entries.size() + cols - 1) / cols);
+            int gridRows = tab == 4 ? 5 : Math.max(1, (entries.size() + cols - 1) / cols);
             int sidebarW = 104;
             int panelW = Math.min(sw - 24, 600);
             int panelH = Math.min(sh - 24, Math.max(210, 38 + gridRows * (cardH + gapY) + 32));
@@ -3153,7 +3153,7 @@ public class VisualMod implements ClientModInitializer {
             g.text(font, "VisualMod", px + 26, headerY + 1, WHITE, false);
 
             tabRects.clear();
-            String[] tabs = {"Visuals", "HUD", "Unilites", "Settings"};
+            String[] tabs = {"Visuals", "HUD", "Combat", "Unilites", "Settings"};
             int navY = py + 38;
             for (int i = 0; i < tabs.length; i++) {
                 int bh = 22;
@@ -3176,7 +3176,7 @@ public class VisualMod implements ClientModInitializer {
             int contentW = panelW - sidebarW - 26;
             int gridTop = py + 20;
 
-            if (tab != 3) {
+            if (tab != 4) {
                 int gapX = 10;
                 int cardW = (contentW - gapX) / cols;
 
@@ -3223,8 +3223,8 @@ public class VisualMod implements ClientModInitializer {
                 drawConfigSlots(g, font, contentX, gridTop, contentW, mouseX, mouseY);
             }
 
-            boolean recentMsg = tab == 3 && System.currentTimeMillis() - cfgMsgAt < 3000L;
-            String footer = tab == 3
+            boolean recentMsg = tab == 4 && System.currentTimeMillis() - cfgMsgAt < 3000L;
+            String footer = tab == 4
                 ? (recentMsg ? cfgMsg : "Save = store current setup   |   Load = apply   |   Del = erase (click twice)")
                 : "LMB toggle   |   RMB settings   |   ESC close   |   Binds: Right Ctrl   |   clicks: " + clickEvents;
             g.text(font, footer, contentX, py + panelH - 14, recentMsg ? GREEN : GRAY, false);
@@ -3396,7 +3396,7 @@ public class VisualMod implements ClientModInitializer {
                     return true;
                 }
             }
-            if (tab == 3) {
+            if (tab == 4) {
                 for (int[] hit : slotHits) {
                     if (mx >= hit[0] && mx <= hit[0] + hit[2] && my >= hit[1] && my <= hit[1] + hit[3]) {
                         if (debounce()) return true;
