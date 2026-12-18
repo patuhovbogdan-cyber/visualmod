@@ -369,7 +369,7 @@ public class VisualMod implements ClientModInitializer {
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.menu", InputConstants.KEY_RSHIFT, category));
         bindsKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.visualmod.binds", InputConstants.KEY_RCTRL, category));
+            new KeyMapping("key.visualmod.binds", InputConstants.KEY_RCONTROL, category));
 
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
@@ -1829,7 +1829,7 @@ public class VisualMod implements ClientModInitializer {
                 openMenuNextTick = true;
             }
         }
-        boolean ctrlDown = rawKeyDown(mc, InputConstants.KEY_RCTRL);
+        boolean ctrlDown = rawKeyDown(mc, InputConstants.KEY_RCONTROL);
         if (bindsKey != null) {
             while (bindsKey.consumeClick()) {
                 openBindsNextTick = true;
