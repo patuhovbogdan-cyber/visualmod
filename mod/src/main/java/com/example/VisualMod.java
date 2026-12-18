@@ -332,7 +332,6 @@ public class VisualMod implements ClientModInitializer {
 
     private static KeyMapping menuKey;
     private static KeyMapping bindsKey;
-    private static KeyMapping pearlKey;
 
     static {
         offsets.put("pills", new int[] {0, 0});
@@ -370,9 +369,7 @@ public class VisualMod implements ClientModInitializer {
         menuKey = KeyMappingHelper.registerKeyMapping(
             new KeyMapping("key.visualmod.menu", InputConstants.KEY_RSHIFT, category));
         bindsKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.visualmod.binds", 345, category));
-        pearlKey = KeyMappingHelper.registerKeyMapping(
-            new KeyMapping("key.visualmod.click_pearl", InputConstants.UNKNOWN.getValue(), category));
+            new KeyMapping("key.visualmod.binds", InputConstants.KEY_RCTRL, category));
 
         ClientTickEvents.END_CLIENT_TICK.register(VisualMod::tick);
 
@@ -1832,7 +1829,12 @@ public class VisualMod implements ClientModInitializer {
                 openMenuNextTick = true;
             }
         }
-        boolean ctrlDown = rawKeyDown(mc, 345);
+        boolean ctrlDown = rawKeyDown(mc, InputConstants.KEY_RCTRL);
+        if (bindsKey != null) {
+            while (bindsKey.consumeClick()) {
+                openBindsNextTick = true;
+            }
+        }
         if (ctrlDown && !ctrlWas) {
             openBindsNextTick = true;
         }
@@ -1868,11 +1870,6 @@ public class VisualMod implements ClientModInitializer {
         boolean fromBind = pearlRequest;
         pearlRequest = false;
         boolean pearlPressed = false;
-        if (pearlKey != null) {
-            while (pearlKey.consumeClick()) {
-                pearlPressed = true;
-            }
-        }
         boolean middle = isMiddleDown(mc);
         if (middle && !middleWas && S("pearl.mouse") == 1 && getCurrentScreen(mc) == null) {
             pearlPressed = true;
