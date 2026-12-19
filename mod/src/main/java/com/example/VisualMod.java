@@ -76,7 +76,6 @@ import java.util.function.BooleanSupplier;
  */
 public class VisualMod implements ClientModInitializer {
     // Цвета (ARGB)
-    private static final int MENU_BG = 0xF2121218;
     private static final int SIDEBAR_BG = 0xFA0E1117;
     private static final int CARD_BG = 0xFF1A1922;
     private static final int CARD_BORDER = 0xFF282634;
@@ -94,14 +93,23 @@ public class VisualMod implements ClientModInitializer {
     private static final int GLFW_PRESS = 1;
     private static final int CONFIG_SLOTS = 6;
 
-    private static final String[] PALETTE_NAMES = {"Violet", "Sunset", "Ocean", "Forest", "Crimson", "Mono"};
+    private static final String[] PALETTE_NAMES = {
+        "Violet", "Sunset", "Ocean", "Forest", "Crimson", "Mono",
+        "Cyber", "Mint", "Gold", "Sakura", "Ice", "Ember"
+    };
     private static final int[][] PALETTES = {
         {0xFFA855F7, 0xFF22D3EE},
         {0xFFFB7185, 0xFFFBBF24},
         {0xFF38BDF8, 0xFF818CF8},
         {0xFF4ADE80, 0xFF2DD4BF},
         {0xFFF43F5E, 0xFFF97316},
-        {0xFFE5E7EB, 0xFF9CA3AF}
+        {0xFFE5E7EB, 0xFF9CA3AF},
+        {0xFF00F5D4, 0xFF7B2CBF},
+        {0xFF34D399, 0xFFA3E635},
+        {0xFFFDE047, 0xFFF59E0B},
+        {0xFFF472B6, 0xFFC084FC},
+        {0xFF67E8F9, 0xFF3B82F6},
+        {0xFFFF6B35, 0xFFDC2626}
     };
 
     private static final String[] SHADER_FILES = {"bloom_tint.fsh", "neon_grid.fsh", "prism_vignette.fsh"};
@@ -191,7 +199,8 @@ public class VisualMod implements ClientModInitializer {
         reg("world", Setting.choice("world.weather", "Weather", new String[] {"Off", "Clear", "Rain", "Storm"}, 0));
 
         reg("theme", Setting.choice("theme.palette", "Palette", PALETTE_NAMES, 0));
-        reg("theme", Setting.slider("theme.opacity", "Panel Opacity", 20, 100, 70, "%"));
+        reg("theme", Setting.slider("theme.menu_alpha", "Menu Opacity", 25, 100, 92, "%"));
+        reg("theme", Setting.slider("theme.opacity", "HUD Opacity", 20, 100, 70, "%"));
         reg("theme", Setting.slider("theme.speed", "Pulse Speed", 0, 5, 2, "x"));
         reg("theme", Setting.toggle("theme.print_text", "Print Text (No Shadow)", true));
 
@@ -651,6 +660,16 @@ public class VisualMod implements ClientModInitializer {
         return PALETTES[i][1];
     }
 
+    private static int menuBg() {
+        int alpha = Math.max(0, Math.min(255, S("theme.menu_alpha") * 255 / 100));
+        return (alpha << 24) | 0x121218;
+    }
+
+    private static int sidebarBg() {
+        int alpha = Math.max(0, Math.min(255, Math.min(100, S("theme.menu_alpha") + 4) * 255 / 100));
+        return (alpha << 24) | 0x0E1117;
+    }
+
     private static int panelBg() {
         int alpha = Math.max(0, Math.min(255, S("theme.opacity") * 255 / 100));
         return (alpha << 24) | 0x121218;
@@ -675,6 +694,12 @@ public class VisualMod implements ClientModInitializer {
         int g = (int) (g1 + (g2 - g1) * t);
         int b = (int) (b1 + (b2 - b1) * t);
         return (aa << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    private static int withAlpha(int argb, int alphaPct) {
+        int base = (argb >>> 24) & 0xFF;
+        int a = Math.max(0, Math.min(255, base * Math.max(0, Math.min(100, alphaPct)) / 100));
+        return (a << 24) | (argb & 0xFFFFFF);
     }
 
     private static int a(int argb) {
@@ -3015,6 +3040,13 @@ public class VisualMod implements ClientModInitializer {
         private String cfgMsg = "";
         private long cfgMsgAt = 0L;
 
+        // быстрый слайдер прозрачности меню и сетка палитр
+        private int menuAlphaTrackX = 0;
+        private int menuAlphaTrackW = 0;
+        private int menuAlphaTrackY = 0;
+        private boolean draggingMenuAlpha = false;
+        private final List<int[]> swatchRects = new ArrayList<>(); // x, y, w, h, paletteIdx
+
         // поиск и прокрутка
         private String query = "";
         private boolean searchFocus = false;
@@ -3161,7 +3193,7 @@ public class VisualMod implements ClientModInitializer {
                     gradRound(g, cx, cy, cardW, cardH, 6,
                         lerpArgb(accA(), 0xFF121218, 0.55), lerpArgb(accB(), 0xFF121218, 0.55));
                 } else {
-                    roundRect(g, cx, cy, cardW, cardH, 6, CARD_BG);
+                    roundRect(g, cx, cy, cardW, cardH, 6, withAlpha(CARD_BG, S("theme.menu_alpha")));
                 }
                 g.text(font, "Config " + slot, cx + 10, cy + 8, WHITE, false);
                 g.text(font, exists ? configDate(slot) : "Empty", cx + 10, cy + 22, exists ? 0xCCFFFFFF : GRAY, false);
@@ -3245,6 +3277,68 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
+        // ---------------------------------------------------------------- быстрые темы и прозрачность
+
+        private void setMenuAlphaFromX(int mx) {
+            Setting s = SETTINGS.get("theme.menu_alpha");
+            if (s == null || menuAlphaTrackW <= 0) return;
+            double frac = Math.max(0.0, Math.min(1.0, (mx - menuAlphaTrackX) / (double) menuAlphaTrackW));
+            int v = s.min + (int) Math.round(frac * (s.max - s.min));
+            if (v != s.value) {
+                s.value = v;
+                onSettingChanged("theme");
+            }
+        }
+
+        private void drawStyleBar(GuiGraphicsExtractor g, Font font, int x, int y, int w, int mouseX, int mouseY) {
+            swatchRects.clear();
+            int menuA = S("theme.menu_alpha");
+            int palIdx = Math.max(0, Math.min(PALETTES.length - 1, S("theme.palette")));
+
+            // левая часть: прозрачность меню
+            int alphaBoxW = 148;
+            roundRect(g, x, y, alphaBoxW, 22, 6, withAlpha(0xFF16151D, menuA));
+            g.text(font, "Alpha", x + 8, y + 4, GRAY, false);
+            String aTxt = menuA + "%";
+            g.text(font, aTxt, x + alphaBoxW - 8 - font.width(aTxt), y + 4, accA(), false);
+
+            menuAlphaTrackX = x + 8;
+            menuAlphaTrackW = alphaBoxW - 16;
+            menuAlphaTrackY = y + 16;
+            g.fill(menuAlphaTrackX, menuAlphaTrackY, menuAlphaTrackX + menuAlphaTrackW, menuAlphaTrackY + 2, 0x33FFFFFF);
+            Setting alphaSetting = SETTINGS.get("theme.menu_alpha");
+            double frac = alphaSetting == null ? 1.0
+                : (alphaSetting.value - alphaSetting.min) / (double) Math.max(1, alphaSetting.max - alphaSetting.min);
+            int fw = (int) (menuAlphaTrackW * frac);
+            if (fw > 0) gradRound(g, menuAlphaTrackX, menuAlphaTrackY, fw, 2, 1, accA(), accB());
+            g.fill(menuAlphaTrackX + fw - 2, menuAlphaTrackY - 2, menuAlphaTrackX + fw + 2, menuAlphaTrackY + 4, WHITE);
+
+            // правая часть: сетка цветовых тем
+            int swAreaX = x + alphaBoxW + 8;
+            int swAreaW = w - alphaBoxW - 8;
+            roundRect(g, swAreaX, y, swAreaW, 22, 6, withAlpha(0xFF16151D, menuA));
+
+            int gap = 4;
+            int count = PALETTES.length;
+            int swW = Math.max(12, (swAreaW - 12 - gap * (count - 1)) / count);
+            int swH = 12;
+            int sx = swAreaX + 6;
+            int sy = y + 5;
+            for (int i = 0; i < count; i++) {
+                int c1 = PALETTES[i][0];
+                int c2 = PALETTES[i][1];
+                int bx = sx + i * (swW + gap);
+                gradRound(g, bx, sy, swW, swH, 3, c1, c2);
+                boolean hov = mouseX >= bx && mouseX <= bx + swW && mouseY >= sy && mouseY <= sy + swH;
+                if (i == palIdx) {
+                    frame(g, bx - 1, sy - 1, bx + swW + 1, sy + swH + 1, 1, WHITE);
+                } else if (hov) {
+                    frame(g, bx - 1, sy - 1, bx + swW + 1, sy + swH + 1, 1, 0x99FFFFFF);
+                }
+                swatchRects.add(new int[] {bx, sy, swW, swH, i});
+            }
+        }
+
         // ---------------------------------------------------------------- отрисовка
 
         @Override
@@ -3261,23 +3355,25 @@ public class VisualMod implements ClientModInitializer {
             int sw = width;
             int sh = height;
 
+            int menuA = S("theme.menu_alpha");
             int sidebarW = 128;
             int panelW = Math.min(sw - 24, 640);
-            int panelH = Math.min(sh - 24, 320);
+            int panelH = Math.min(sh - 24, 336);
             int px = (sw - panelW) / 2;
             int py = (sh - panelH) / 2;
 
             // окно и боковая панель
-            roundRect(g, px, py, panelW, panelH, 8, MENU_BG);
-            roundRect(g, px, py, sidebarW, panelH, 8, SIDEBAR_BG);
-            g.fill(px + sidebarW - 8, py, px + sidebarW, py + panelH, SIDEBAR_BG);
-            g.fill(px + sidebarW, py + 6, px + sidebarW + 1, py + panelH - 6, CARD_BORDER);
+            roundRect(g, px, py, panelW, panelH, 8, menuBg());
+            roundRect(g, px, py, sidebarW, panelH, 8, sidebarBg());
+            g.fill(px + sidebarW - 8, py, px + sidebarW, py + panelH, sidebarBg());
+            g.fill(px + sidebarW, py + 6, px + sidebarW + 1, py + panelH - 6, withAlpha(CARD_BORDER, menuA));
 
             // логотип и название
             gradRound(g, px + 10, py + 10, 24, 24, 7, accA(), accB());
             g.text(font, "V", px + 10 + (24 - font.width("V")) / 2, py + 10 + 8, WHITE, true);
             g.text(font, "VisualMod", px + 40, py + 12, WHITE, true);
-            g.text(font, "visual client", px + 40, py + 23, GRAY, false);
+            g.text(font, PALETTE_NAMES[Math.max(0, Math.min(PALETTES.length - 1, S("theme.palette")))],
+                px + 40, py + 23, GRAY, false);
 
             // пункты боковой панели
             sideRects.clear();
@@ -3314,11 +3410,10 @@ public class VisualMod implements ClientModInitializer {
             searchRect[1] = topY;
             searchRect[2] = searchW;
             searchRect[3] = 22;
-            roundRect(g, contentX, topY, searchW, 22, 6, 0xFF16151D);
+            roundRect(g, contentX, topY, searchW, 22, 6, withAlpha(0xFF16151D, menuA));
             if (searchFocus) {
                 frame(g, contentX, topY, contentX + searchW, topY + 22, 1, accA());
             }
-            // лупа
             frame(g, contentX + 8, topY + 6, contentX + 14, topY + 12, 1, GRAY);
             g.fill(contentX + 14, topY + 12, contentX + 16, topY + 14, GRAY);
             String shown;
@@ -3339,12 +3434,16 @@ public class VisualMod implements ClientModInitializer {
             folderRect[2] = folderW;
             folderRect[3] = 22;
             boolean folderHov = mouseX >= fx && mouseX <= fx + folderW && mouseY >= topY && mouseY <= topY + 22;
-            roundRect(g, fx, topY, folderW, 22, 6, folderHov ? 0xFF201F2B : 0xFF16151D);
+            roundRect(g, fx, topY, folderW, 22, 6, withAlpha(folderHov ? 0xFF201F2B : 0xFF16151D, menuA));
             frame(g, fx + 5, topY + 8, fx + 17, topY + 16, 1, folderHov ? WHITE : GRAY);
             g.fill(fx + 5, topY + 6, fx + 10, topY + 8, folderHov ? WHITE : GRAY);
 
+            // быстрая панель прозрачности меню и цветовых тем
+            int styleY = topY + 27;
+            drawStyleBar(g, font, contentX, styleY, contentW, mouseX, mouseY);
+
             // сетка карточек
-            int gridTop = topY + 32;
+            int gridTop = styleY + 30;
             int viewBottom = py + panelH - 22;
 
             if (tab == 4 && query.isEmpty()) {
@@ -3384,10 +3483,10 @@ public class VisualMod implements ClientModInitializer {
 
                     if (en.enabled) {
                         gradRound(g, cx, cy, cardW, cardH, 6,
-                            lerpArgb(accA(), 0xFF121218, hovered ? 0.05 : 0.15),
-                            lerpArgb(accB(), 0xFF121218, hovered ? 0.05 : 0.15));
+                            withAlpha(lerpArgb(accA(), 0xFF121218, hovered ? 0.05 : 0.15), menuA),
+                            withAlpha(lerpArgb(accB(), 0xFF121218, hovered ? 0.05 : 0.15), menuA));
                     } else {
-                        roundRect(g, cx, cy, cardW, cardH, 6, hovered || isOpen ? 0xFF201F2B : CARD_BG);
+                        roundRect(g, cx, cy, cardW, cardH, 6, withAlpha(hovered || isOpen ? 0xFF201F2B : CARD_BG, menuA));
                     }
 
                     g.text(font, en.title, cx + 10, cy + 8, en.enabled ? WHITE : 0xFFE5E7EB, en.enabled);
@@ -3398,7 +3497,6 @@ public class VisualMod implements ClientModInitializer {
                     }
                     g.text(font, desc, cx + 10, cy + 21, en.enabled ? 0xCCFFFFFF : GRAY, false);
 
-                    // метка бинда справа сверху
                     if (!isAction) {
                         Integer bk = binds.get(en.bindId);
                         if (bk != null && bk != 0) {
@@ -3410,7 +3508,6 @@ public class VisualMod implements ClientModInitializer {
                     } else {
                         g.text(font, "Run", cx + cardW - 10 - font.width("Run"), cy + 8, hovered ? WHITE : GRAY, false);
                     }
-                    // три точки: есть настройки (ПКМ)
                     if (en.featureId != null) {
                         int dx = cx + cardW - 20;
                         int dy = cy + cardH - 10;
@@ -3421,7 +3518,6 @@ public class VisualMod implements ClientModInitializer {
                     }
                 }
 
-                // полоса прокрутки
                 if (maxScroll > 0) {
                     int trackX = px + panelW - 6;
                     int trackH = viewBottom - gridTop;
@@ -3444,6 +3540,14 @@ public class VisualMod implements ClientModInitializer {
             g.text(font, footer, contentX, py + panelH - 13, recentMsg ? GREEN : 0xFF6B7280, false);
 
             drawPopup(g, font, mouseX, mouseY);
+
+            if (draggingMenuAlpha) {
+                if (isLeftDown(minecraft)) {
+                    setMenuAlphaFromX(mouseX);
+                } else {
+                    draggingMenuAlpha = false;
+                }
+            }
 
             if (dragRow != null) {
                 if (isLeftDown(minecraft)) {
@@ -3508,7 +3612,7 @@ public class VisualMod implements ClientModInitializer {
             }
             popupRect = new int[] {px, py, pw, ph};
 
-            roundRect(g, px, py, pw, ph, 8, 0xFF16151D);
+            roundRect(g, px, py, pw, ph, 8, withAlpha(0xFF16151D, Math.max(70, S("theme.menu_alpha"))));
             gradRound(g, px + 8, py, pw - 16, 2, 1, accA(), accB());
             g.text(font, anchor.title + " settings", px + 12, py + 9, WHITE, false);
 
@@ -3621,6 +3725,35 @@ public class VisualMod implements ClientModInitializer {
                     }
                 }
                 return true;
+            }
+
+            // слайдер прозрачности меню
+            if (menuAlphaTrackW > 0 && mx >= menuAlphaTrackX - 4 && mx <= menuAlphaTrackX + menuAlphaTrackW + 4
+                && my >= menuAlphaTrackY - 14 && my <= menuAlphaTrackY + 6) {
+                if (button == 1) {
+                    Setting s = SETTINGS.get("theme.menu_alpha");
+                    if (s != null) {
+                        s.value = s.def;
+                        onSettingChanged("theme");
+                    }
+                } else {
+                    draggingMenuAlpha = true;
+                    setMenuAlphaFromX(mx);
+                }
+                return true;
+            }
+
+            // сварачиваемые цветовые темы
+            for (int[] sw : swatchRects) {
+                if (mx >= sw[0] && mx <= sw[0] + sw[2] && my >= sw[1] && my <= sw[1] + sw[3]) {
+                    if (debounce()) return true;
+                    Setting s = SETTINGS.get("theme.palette");
+                    if (s != null) {
+                        s.value = sw[4];
+                        onSettingChanged("theme");
+                    }
+                    return true;
+                }
             }
 
             // боковая панель
@@ -3742,7 +3875,7 @@ public class VisualMod implements ClientModInitializer {
             int avail = panelH - 52 - 30;
             int rowH = Math.max(14, Math.min(22, avail / rowsN - gap));
 
-            roundRect(g, px, py, panelW, panelH, 8, MENU_BG);
+            roundRect(g, px, py, panelW, panelH, 8, menuBg());
             g.fill(px + 1, py, px + panelW - 1, py + 1, CARD_BORDER);
 
             int accent = pulse(0);
@@ -3775,7 +3908,7 @@ public class VisualMod implements ClientModInitializer {
 
                 boolean on = f.state != null && f.state.getAsBoolean();
                 boolean hovered = mouseX >= cx && mouseX <= cx + cardW && mouseY >= cy && mouseY <= cy + rowH;
-                roundRect(g, cx, cy, cardW, rowH, 5, CARD_BG);
+                roundRect(g, cx, cy, cardW, rowH, 5, withAlpha(CARD_BG, S("theme.menu_alpha")));
                 if (hovered) {
                     frame(g, cx, cy, cx + cardW, cy + rowH, 1, CARD_BORDER);
                 }
@@ -3871,7 +4004,7 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
-    // ------------------------------------------------------------------ редактор положения HUD
+    // ------------------------------------------------------------------ свободный редактор HUD
 
     private static String hudName(String id) {
         switch (id) {
@@ -3922,14 +4055,20 @@ public class VisualMod implements ClientModInitializer {
 
         private String dragId = null;
         private String selId = "pills";
-        private int lastMx = 0;
-        private int lastMy = 0;
+        private double dragOffsetX = 0.0;
+        private double dragOffsetY = 0.0;
+        private boolean snapEnabled = true;
+        private boolean snappedX = false;
+        private boolean snappedY = false;
+        private int snapLineX = -1;
+        private int snapLineY = -1;
         private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
         private boolean rightWasDown = isRightDown(Minecraft.getInstance());
         private final boolean[] kWas = new boolean[GLFW_KEY_LAST + 1];
         private final long[] downSince = new long[GLFW_KEY_LAST + 1];
         private final long[] lastFire = new long[GLFW_KEY_LAST + 1];
         private final int[] resetBtn = new int[4];
+        private final int[] snapBtn = new int[4];
         private final int[] doneBtn = new int[4];
 
         private HudMoveScreen() {
@@ -3976,6 +4115,12 @@ public class VisualMod implements ClientModInitializer {
         }
 
         private String pick(int mx, int my, int sw, int sh) {
+            if (selId != null) {
+                int[] sr = hudRect(selId, sw, sh);
+                if (mx >= sr[0] && mx <= sr[0] + sr[2] && my >= sr[1] && my <= sr[1] + sr[3]) {
+                    return selId;
+                }
+            }
             for (int i = IDS.length - 1; i >= 0; i--) {
                 int[] r = hudRect(IDS[i], sw, sh);
                 if (mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3]) {
@@ -3985,16 +4130,60 @@ public class VisualMod implements ClientModInitializer {
             return null;
         }
 
-        private void moveBy(String id, int dx, int dy, int sw, int sh) {
+        private void placeAt(String id, int targetX, int targetY, int sw, int sh, boolean allowSnap) {
             int[] r = hudRect(id, sw, sh);
             int[] o = off(id);
-            int nx = Math.max(0, Math.min(Math.max(0, sw - r[2]), r[0] + dx));
-            int ny = Math.max(0, Math.min(Math.max(0, sh - r[3]), r[1] + dy));
-            if (Math.abs((nx + r[2] / 2) - sw / 2) <= 3 && dx != 0) {
-                nx = sw / 2 - r[2] / 2;
+            int w = r[2];
+            int h = r[3];
+
+            int nx = Math.max(0, Math.min(Math.max(0, sw - w), targetX));
+            int ny = Math.max(0, Math.min(Math.max(0, sh - h), targetY));
+
+            snappedX = false;
+            snappedY = false;
+            snapLineX = -1;
+            snapLineY = -1;
+
+            if (allowSnap && snapEnabled) {
+                int threshold = 4;
+                int centerX = sw / 2;
+                int centerY = sh / 2;
+                if (Math.abs((nx + w / 2) - centerX) <= threshold) {
+                    nx = centerX - w / 2;
+                    snappedX = true;
+                    snapLineX = centerX;
+                } else if (Math.abs(nx - 6) <= threshold) {
+                    nx = 6;
+                    snappedX = true;
+                    snapLineX = 6;
+                } else if (Math.abs((nx + w) - (sw - 6)) <= threshold) {
+                    nx = sw - 6 - w;
+                    snappedX = true;
+                    snapLineX = sw - 6;
+                }
+
+                if (Math.abs((ny + h / 2) - centerY) <= threshold) {
+                    ny = centerY - h / 2;
+                    snappedY = true;
+                    snapLineY = centerY;
+                } else if (Math.abs(ny - 6) <= threshold) {
+                    ny = 6;
+                    snappedY = true;
+                    snapLineY = 6;
+                } else if (Math.abs((ny + h) - (sh - 6)) <= threshold) {
+                    ny = sh - 6 - h;
+                    snappedY = true;
+                    snapLineY = sh - 6;
+                }
             }
+
             o[0] += nx - r[0];
             o[1] += ny - r[1];
+        }
+
+        private void moveBy(String id, int dx, int dy, int sw, int sh) {
+            int[] r = hudRect(id, sw, sh);
+            placeAt(id, r[0] + dx, r[1] + dy, sw, sh, false);
         }
 
         private boolean hit(int[] b, int mx, int my) {
@@ -4002,13 +4191,13 @@ public class VisualMod implements ClientModInitializer {
         }
 
         private void button(GuiGraphicsExtractor g, Font font, int[] b, int x, int y, int w, int h,
-                            String label, int mx, int my) {
+                            String label, boolean active, int mx, int my) {
             b[0] = x;
             b[1] = y;
             b[2] = w;
             b[3] = h;
             boolean hov = hit(b, mx, my);
-            roundRect(g, x, y, w, h, 4, hov ? accA() : 0xFF2D2B38);
+            roundRect(g, x, y, w, h, 4, hov ? accA() : (active ? trackOn() : 0xFF2D2B38));
             g.text(font, label, x + (w - font.width(label)) / 2, y + (h - 9) / 2, hov ? DARK : WHITE, false);
         }
 
@@ -4023,12 +4212,24 @@ public class VisualMod implements ClientModInitializer {
             int sw = width;
             int sh = height;
 
+            // сетка и направляющие при перетаскивании
+            if (dragId != null) {
+                g.fill(sw / 2, 0, sw / 2 + 1, sh, 0x30FFFFFF);
+                g.fill(0, sh / 2, sw, sh / 2 + 1, 0x30FFFFFF);
+                if (snappedX && snapLineX >= 0) {
+                    g.fill(snapLineX, 0, snapLineX + 1, sh, accA());
+                }
+                if (snappedY && snapLineY >= 0) {
+                    g.fill(0, snapLineY, sw, snapLineY + 1, accB());
+                }
+            }
+
             for (String id : IDS) {
                 int[] r = hudRect(id, sw, sh);
                 boolean selected = id.equals(selId);
                 boolean dragging = id.equals(dragId);
                 boolean hover = id.equals(pick(mouseX, mouseY, sw, sh));
-                int fillCol = ((dragging ? 0x50 : (hover ? 0x40 : 0x28)) << 24) | (accA() & 0xFFFFFF);
+                int fillCol = ((dragging ? 0x58 : (hover ? 0x42 : 0x24)) << 24) | (accA() & 0xFFFFFF);
                 g.fill(r[0], r[1], r[0] + r[2], r[1] + r[3], fillCol);
                 frame(g, r[0], r[1], r[0] + r[2], r[1] + r[3], selected ? 2 : 1, selected ? WHITE : accA());
 
@@ -4040,38 +4241,44 @@ public class VisualMod implements ClientModInitializer {
                 g.text(font, label, lx + 1, ly, selected ? WHITE : GRAY, false);
             }
 
-            String hint1 = "Drag with LMB   |   RMB: reset element   |   Tab: select   |   Arrows: move (Shift = 5 px)";
+            String hint1 = "Free drag with LMB (Alt = no snap)   |   RMB: reset   |   Tab: select   |   Arrows: 1/5 px";
             int hw = font.width(hint1);
             int hy = sh - 48;
             roundRect(g, (sw - hw) / 2 - 8, hy - 6, hw + 16, 16, 5, 0xE0121218);
             g.text(font, hint1, (sw - hw) / 2, hy - 2, WHITE, false);
-            button(g, font, resetBtn, sw / 2 - 90, sh - 28, 84, 16, "Reset All", mouseX, mouseY);
-            button(g, font, doneBtn, sw / 2 + 6, sh - 28, 84, 16, "Done", mouseX, mouseY);
+            button(g, font, resetBtn, sw / 2 - 134, sh - 28, 84, 16, "Reset All", false, mouseX, mouseY);
+            button(g, font, snapBtn, sw / 2 - 42, sh - 28, 84, 16, snapEnabled ? "Snap: ON" : "Snap: OFF", snapEnabled, mouseX, mouseY);
+            button(g, font, doneBtn, sw / 2 + 50, sh - 28, 84, 16, "Done", false, mouseX, mouseY);
 
             boolean down = isLeftDown(mc);
             if (down && !leftWasDown) {
                 if (hit(resetBtn, mouseX, mouseY)) {
                     resetHudOffsets();
+                } else if (hit(snapBtn, mouseX, mouseY)) {
+                    snapEnabled = !snapEnabled;
                 } else if (hit(doneBtn, mouseX, mouseY)) {
                     closeEditorNextTick = true;
                 } else {
-                    dragId = pick(mouseX, mouseY, sw, sh);
-                    if (dragId != null) selId = dragId;
-                    lastMx = mouseX;
-                    lastMy = mouseY;
+                    String picked = pick(mouseX, mouseY, sw, sh);
+                    if (picked != null) {
+                        dragId = picked;
+                        selId = picked;
+                        int[] r = hudRect(picked, sw, sh);
+                        dragOffsetX = mouseX - r[0];
+                        dragOffsetY = mouseY - r[1];
+                    }
                 }
             }
             if (down && dragId != null) {
-                int dx = mouseX - lastMx;
-                int dy = mouseY - lastMy;
-                if (dx != 0 || dy != 0) {
-                    moveBy(dragId, dx, dy, sw, sh);
-                    lastMx = mouseX;
-                    lastMy = mouseY;
-                }
+                boolean bypassSnap = rawKeyDown(mc, 342) || rawKeyDown(mc, 346);
+                int tx = (int) Math.round(mouseX - dragOffsetX);
+                int ty = (int) Math.round(mouseY - dragOffsetY);
+                placeAt(dragId, tx, ty, sw, sh, !bypassSnap);
             }
             if (!down && leftWasDown && dragId != null) {
                 dragId = null;
+                snappedX = false;
+                snappedY = false;
                 saveOffsets();
             }
             leftWasDown = down;
