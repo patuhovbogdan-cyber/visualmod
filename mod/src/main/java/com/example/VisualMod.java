@@ -31,8 +31,10 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
@@ -231,7 +233,7 @@ public class VisualMod implements ClientModInitializer {
         reg("potions", Setting.toggle("potions.icons", "Icons", true));
         reg("potions", Setting.toggle("potions.warn", "Warn When Low", true));
 
-        reg("aura", Setting.slider("aura.range", "Range", 3, 5, 4, " m"));
+        reg("aura", Setting.slider("aura.range", "Range", 3, 5, 3, " m"));
         reg("aura", Setting.choice("aura.targets", "Targets",
             new String[] {"Players", "Players + Mobs", "All Living"}, 0));
         reg("aura", Setting.toggle("aura.rotate", "Rotate View", true));
@@ -308,7 +310,10 @@ public class VisualMod implements ClientModInitializer {
     private static boolean pearlRequest = false;
 
     private static long auraLastClickMs = 0L;
-    private static int auraNextDelayMs = 240;
+    private static int auraNextDelayMs = 250;
+    private static float auraYaw = 0.0F;
+    private static float auraPitch = 0.0F;
+    private static boolean auraRotInit = false;
 
     private static int triggerRestoreSlot = -1;
     private static int triggerRestoreTicks = 0;
@@ -1299,19 +1304,28 @@ public class VisualMod implements ClientModInitializer {
         notifyPlayer("Click Pearl -> " + onOff(clickPearl));
     }
 
-    // ------------------------------------------------------------------ KillAura
+    // ------------------------------------------------------------------ KillAura (SpookyTime bypass)
 
     private static void toggleKillAura() {
         killAura = !killAura;
         auraLastClickMs = System.currentTimeMillis();
-        auraNextDelayMs = rollTriggerDelay(S("trigger.mode"));
-        notifyPlayer("KillAura -> " + onOff(killAura));
+        auraNextDelayMs = RNG.nextInt(235, 315);
+        auraRotInit = false;
+        notifyPlayer("KillAura [SpookyTime] -> " + onOff(killAura));
     }
 
-    private static LivingEntity findKillAuraTarget(LocalPlayer player, double range) {
+    private static float wrapDegrees(float angle) {
+        float a = angle % 360.0F;
+        if (a >= 180.0F) a -= 360.0F;
+        if (a < -180.0F) a += 360.0F;
+        return a;
+    }
+
+    private static LivingEntity findSpookyAuraTarget(LocalPlayer player, double range) {
         if (player == null || player.level() == null) return null;
-        AABB box = player.getBoundingBox().inflate(range);
+        AABB box = player.getBoundingBox().inflate(range + 0.35D);
         double maxDistSq = range * range;
+        Vec3 eye = player.getEyePosition(1.0F);
 
         return player.level().getEntitiesOfClass(LivingEntity.class, box, entity -> {
             if (entity == player || !entity.isAlive() || entity.isRemoved() || entity.isSpectator()) {
@@ -1328,28 +1342,69 @@ public class VisualMod implements ClientModInitializer {
             if (targetMode == 1 && !(entity instanceof Player) && entity.getType().getCategory().isFriendly()) {
                 return false;
             }
-            return player.distanceToSqr(entity) <= maxDistSq;
+
+            Vec3 targetPoint = entity.getBoundingBox().getCenter();
+            if (eye.distanceToSqr(targetPoint) > maxDistSq) return false;
+
+            var hit = player.level().clip(new ClipContext(
+                eye,
+                targetPoint,
+                ClipContext.Block.COLLIDER,
+                ClipContext.Fluid.NONE,
+                player
+            ));
+            return hit.getType() == HitResult.Type.MISS;
         }).stream()
-            .min(Comparator.comparingDouble(player::distanceToSqr))
+            .min(Comparator.comparingDouble(e -> e.distanceToSqr(player)))
             .orElse(null);
     }
 
-    private static void faceTarget(LocalPlayer player, LivingEntity target) {
+    private static boolean rotateSpooky(LocalPlayer player, LivingEntity target, boolean applyToPlayer) {
+        if (!auraRotInit) {
+            auraYaw = player.getYRot();
+            auraPitch = player.getXRot();
+            auraRotInit = true;
+        }
+
         Vec3 eye = player.getEyePosition(1.0F);
-        Vec3 aim = target.getBoundingBox().getCenter();
+        AABB bb = target.getBoundingBox();
+        Vec3 aim = new Vec3(
+            (bb.minX + bb.maxX) * 0.5D,
+            bb.minY + (bb.maxY - bb.minY) * 0.68D,
+            (bb.minZ + bb.maxZ) * 0.5D
+        );
+
         double dx = aim.x - eye.x;
         double dy = aim.y - eye.y;
         double dz = aim.z - eye.z;
         double horiz = Math.sqrt(dx * dx + dz * dz);
 
-        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
-        player.setYRot(yaw);
-        player.setXRot(pitch);
+        float targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0D);
+        float targetPitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
+
+        float yawDiff = wrapDegrees(targetYaw - auraYaw);
+        float pitchDiff = targetPitch - auraPitch;
+
+        float maxYawStep = 26.0F + RNG.nextFloat() * 14.0F;
+        float maxPitchStep = 14.0F + RNG.nextFloat() * 8.0F;
+
+        float stepYaw = Math.max(-maxYawStep, Math.min(maxYawStep, yawDiff));
+        float stepPitch = Math.max(-maxPitchStep, Math.min(maxPitchStep, pitchDiff));
+
+        auraYaw = wrapDegrees(auraYaw + stepYaw + (RNG.nextFloat() - 0.5F) * 1.4F);
+        auraPitch = Math.max(-89.0F, Math.min(89.0F, auraPitch + stepPitch + (RNG.nextFloat() - 0.5F) * 0.9F));
+
+        if (applyToPlayer) {
+            player.setYRot(auraYaw);
+            player.setXRot(auraPitch);
+        }
+
+        return Math.abs(wrapDegrees(targetYaw - auraYaw)) < 14.0F && Math.abs(targetPitch - auraPitch) < 12.0F;
     }
 
-    private static void handleKillAura(Minecraft mc, LocalPlayer player) {
+    private static void handleSpookyKillAura(Minecraft mc, LocalPlayer player) {
         if (!killAura || mc == null || player == null || mc.gameMode == null || getCurrentScreen(mc) != null) {
+            auraRotInit = false;
             return;
         }
         if (S("trigger.using") == 1 && player.isUsingItem()) {
@@ -1362,32 +1417,40 @@ public class VisualMod implements ClientModInitializer {
             }
         }
 
-        int bypassMode = S("trigger.mode");
-        double range = Math.max(2.5D, Math.min(S("aura.range"), 4.5D));
-        LivingEntity target = findKillAuraTarget(player, range);
-        if (target == null) return;
-
-        if (S("aura.rotate") == 1) {
-            faceTarget(player, target);
+        double range = Math.max(2.6D, Math.min((double) S("aura.range"), 3.12D));
+        LivingEntity target = findSpookyAuraTarget(player, range);
+        if (target == null) {
+            auraRotInit = false;
+            return;
         }
 
-        long elapsed = System.currentTimeMillis() - auraLastClickMs;
-        if (elapsed < auraNextDelayMs) return;
-        if (player.getAttackStrengthScale(1.0F) < requiredAttackStrength(bypassMode)) return;
+        boolean aimReady = true;
+        if (S("aura.rotate") == 1) {
+            aimReady = rotateSpooky(player, target, true);
+        }
+        if (!aimReady) return;
+
+        long now = System.currentTimeMillis();
+        if (now - auraLastClickMs < auraNextDelayMs) return;
+        if (player.getAttackStrengthScale(1.0F) < 0.93F) return;
 
         if (S("aura.crits") == 1 && !hasTriggerMoveRestrictions(player) && !canTriggerCrit(player)) {
             return;
         }
-        if (S("aura.sprint") == 1) {
-            prepareTriggerSprint(mc, player, bypassMode);
+
+        if (S("aura.sprint") == 1 && player.isSprinting()) {
+            if (mc.options != null) mc.options.keySprint.setDown(false);
+            player.setSprinting(false);
         }
 
-        auraLastClickMs = System.currentTimeMillis();
-        auraNextDelayMs = rollTriggerDelay(bypassMode);
+        auraLastClickMs = now;
+        auraNextDelayMs = RNG.nextInt(235, 315);
+
         mc.gameMode.attack(player, target);
         swingHand(player, InteractionHand.MAIN_HAND);
+
         targetEntity = target;
-        targetSeenAt = System.currentTimeMillis();
+        targetSeenAt = now;
     }
 
     // ------------------------------------------------------------------ TriggerBot
@@ -1986,6 +2049,7 @@ public class VisualMod implements ClientModInitializer {
         worldTweaks = false;
         glslShaders = false;
         killAura = false;
+        auraRotInit = false;
         triggerBot = false;
         restoreTriggerSlot(mc != null ? mc.player : null, true);
         applyZoom(mc);
@@ -2055,6 +2119,7 @@ public class VisualMod implements ClientModInitializer {
 
         LocalPlayer player = mc.player;
         if (player == null || mc.level == null) {
+            auraRotInit = false;
             restoreTriggerSlot(null, true);
             targetEntity = null;
             shownFor = null;
@@ -2076,7 +2141,7 @@ public class VisualMod implements ClientModInitializer {
         boolean trigger = fromBind || (clickPearl && pearlPressed);
         if (trigger || pearlPhase == 1) handlePearl(mc, player, trigger);
 
-        handleKillAura(mc, player);
+        handleSpookyKillAura(mc, player);
         handleTriggerBot(mc, player);
 
         if (renderTweaks) {
@@ -3039,7 +3104,7 @@ public class VisualMod implements ClientModInitializer {
                 l.add(e("Target HUD", "Health card and orbiting spirits", showTargetHud, VisualMod::toggleTargetHud, "target", "target"));
                 l.add(e("Potions HUD", "Active effects with timers", showPotions, VisualMod::togglePotions, "potions", "potions"));
             } else if (t == 2) {
-                l.add(e("KillAura", "Attacks nearby targets with optional aim", killAura, VisualMod::toggleKillAura, "aura", "aura"));
+                l.add(e("KillAura", "SpookyTime bypass aura with aim", killAura, VisualMod::toggleKillAura, "aura", "aura"));
                 l.add(e("TriggerBot", "Attacks the entity under the crosshair", triggerBot, VisualMod::toggleTriggerBot, "trigger", "trigger"));
                 l.add(e("Click Pearl", "Throws an ender pearl on middle click", clickPearl, VisualMod::toggleClickPearl, "pearl", "pearlon"));
                 l.add(e("Item Swap", "Totem and sphere offhand swap", itemSwap, VisualMod::toggleItemSwap, "swap", "swap"));
