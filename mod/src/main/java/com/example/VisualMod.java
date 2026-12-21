@@ -43,6 +43,7 @@ import org.lwjgl.opengl.GL20;
 import java.awt.Desktop;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -67,6 +68,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BooleanSupplier;
 
@@ -77,9 +79,7 @@ import java.util.function.BooleanSupplier;
 public class VisualMod implements ClientModInitializer {
     private static final int SIDEBAR_BG = 0xFA0E1117;
     private static final int CARD_BG = 0xFF1A1922;
-    private static final int CARD_BORDER = 0xFF282634;
     private static final int TOGGLE_OFF_TRACK = 0xFF2D2B38;
-    private static final int TOGGLE_OFF_KNOB = 0xFF6B687B;
     private static final int DARK = 0xFF121218;
     private static final int WHITE = 0xFFFFFFFF;
     private static final int GRAY = 0xFF9CA3AF;
@@ -316,6 +316,10 @@ public class VisualMod implements ClientModInitializer {
     private static int triggerNextDelayMs = 240;
     private static final ThreadLocalRandom RNG = ThreadLocalRandom.current();
 
+    private static final List<String> savedAlts = new ArrayList<>();
+    private static String altStatus = "";
+    private static long altStatusAt = 0L;
+
     private static final Map<String, Integer> binds = new LinkedHashMap<>();
     private static final Map<String, Boolean> bindDown = new HashMap<>();
     private static String capturingId = null;
@@ -363,6 +367,7 @@ public class VisualMod implements ClientModInitializer {
         loadOffsets();
         loadSettings();
         loadBinds();
+        loadAlts();
         boolean dirtyBinds = false;
         if (!binds.containsKey("_swapAlt")) {
             binds.put("_swapAlt", 1);
@@ -950,6 +955,119 @@ public class VisualMod implements ClientModInitializer {
         }
     }
 
+    // ------------------------------------------------------------------ Alt Manager (Offline)
+
+    private static Path altsPath() {
+        return FabricLoader.getInstance().getConfigDir().resolve("visualmod_alts.properties");
+    }
+
+    private static void loadAlts() {
+        savedAlts.clear();
+        Path path = altsPath();
+        if (!Files.exists(path)) return;
+        Properties props = new Properties();
+        try (InputStream in = Files.newInputStream(path)) {
+            props.load(in);
+            int count = Integer.parseInt(props.getProperty("count", "0").trim());
+            for (int i = 0; i < count; i++) {
+                String name = props.getProperty("alt." + i, "").trim();
+                if (!name.isEmpty() && !savedAlts.contains(name)) {
+                    savedAlts.add(name);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void saveAlts() {
+        Properties props = new Properties();
+        props.setProperty("count", String.valueOf(savedAlts.size()));
+        for (int i = 0; i < savedAlts.size(); i++) {
+            props.setProperty("alt." + i, savedAlts.get(i));
+        }
+        try (OutputStream out = Files.newOutputStream(altsPath())) {
+            props.store(out, "VisualMod saved alts");
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void setAltStatus(String msg) {
+        altStatus = msg;
+        altStatusAt = System.currentTimeMillis();
+    }
+
+    private static String getCurrentUsername() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getUser() == null) return "Unknown";
+        return mc.getUser().getName();
+    }
+
+    private static boolean changeOfflineNick(String newName) {
+        String nick = newName == null ? "" : newName.trim();
+        if (nick.length() < 3 || nick.length() > 16 || !nick.matches("[A-Za-z0-9_]+")) {
+            setAltStatus("Ник: 3-16 символов (A-Z, 0-9, _)");
+            return false;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) return false;
+        try {
+            Class<?> userClass = Class.forName("net.minecraft.client.User");
+            UUID offlineUuid = UUID.nameUUIDFromBytes(("OfflinePlayer:" + nick).getBytes(StandardCharsets.UTF_8));
+            Object newUser = null;
+
+            for (Constructor<?> c : userClass.getConstructors()) {
+                Class<?>[] pt = c.getParameterTypes();
+                if (pt.length == 5 && pt[0] == String.class && pt[1] == UUID.class && pt[2] == String.class
+                    && pt[3] == Optional.class && pt[4] == Optional.class) {
+                    newUser = c.newInstance(nick, offlineUuid, "0", Optional.empty(), Optional.empty());
+                    break;
+                }
+                if (pt.length == 6 && pt[0] == String.class && pt[1] == UUID.class && pt[2] == String.class
+                    && pt[3] == Optional.class && pt[4] == Optional.class) {
+                    Object typeEnum = pt[5].isEnum() ? pt[5].getEnumConstants()[0] : null;
+                    newUser = c.newInstance(nick, offlineUuid, "0", Optional.empty(), Optional.empty(), typeEnum);
+                    break;
+                }
+            }
+            if (newUser == null) {
+                setAltStatus("Не найден конструктор User");
+                return false;
+            }
+
+            Field userField = null;
+            for (Field f : Minecraft.class.getDeclaredFields()) {
+                if (f.getType() == userClass) {
+                    userField = f;
+                    break;
+                }
+            }
+            if (userField == null) {
+                setAltStatus("Не найдено поле user в Minecraft");
+                return false;
+            }
+            userField.setAccessible(true);
+            userField.set(mc, newUser);
+
+            if (!savedAlts.contains(nick)) {
+                savedAlts.add(nick);
+                saveAlts();
+            }
+            setAltStatus("Ник изменён на " + nick);
+            notifyPlayer("Alt Manager -> " + nick);
+            return true;
+        } catch (Throwable t) {
+            setAltStatus("Ошибка: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private static void openAltManager() {
+        Minecraft mc = Minecraft.getInstance();
+        if (!openScreen(mc, new AltManagerScreen())) {
+            notifyPlayer("Alt Manager: setScreen not found");
+        }
+    }
+
     // ------------------------------------------------------------------ список функций (для биндов)
 
     private static final class Feature {
@@ -990,6 +1108,7 @@ public class VisualMod implements ClientModInitializer {
         l.add(new Feature("pearlon", "Click Pearl: Enable", () -> clickPearl, VisualMod::toggleClickPearl));
         l.add(new Feature("pearl", "Click Pearl: Throw", null, VisualMod::requestPearl));
         l.add(new Feature("swap", "Item Swap", null, VisualMod::requestSwap));
+        l.add(new Feature("alts", "Alt Manager", null, VisualMod::openAltManager));
         l.add(new Feature("hud", "HUD Master", () -> hud, VisualMod::toggleHudMaster));
         l.add(new Feature("pills", "Pills (FPS / Coords)", () -> showPills, VisualMod::togglePills));
         l.add(new Feature("compass", "Compass", () -> showCompass, VisualMod::toggleCompass));
@@ -2925,6 +3044,7 @@ public class VisualMod implements ClientModInitializer {
                 l.add(e("Click Pearl", "Throws an ender pearl on middle click", clickPearl, VisualMod::toggleClickPearl, "pearl", "pearlon"));
                 l.add(e("Item Swap", "Totem and sphere offhand swap", itemSwap, VisualMod::toggleItemSwap, "swap", "swap"));
             } else if (t == 3) {
+                l.add(e("Alt Manager", "Change offline username & saved alts", false, VisualMod::openAltManager, null, "alts"));
                 l.add(e("Reload GLSL", "Recompiles the shader files", false, VisualMod::reloadShaders, null, null));
                 l.add(e("Open Mod Folder", "config/visualmod with shaders", false, VisualMod::openModFolder, null, null));
                 l.add(e("Reset HUD Offsets", "Puts HUD panels back in place", false, VisualMod::resetHudOffsets, null, null));
@@ -3045,12 +3165,12 @@ public class VisualMod implements ClientModInitializer {
             g.text(font, "VisualMod", px + 40, py + 12, WHITE, true);
 
             sideRects.clear();
-            String[] mainNames = {"Visuals", "HUD", "Combat", "Utility"}, otherNames = {"Configs", "Binds", "Move HUD"};
+            String[] mainNames = {"Visuals", "HUD", "Combat", "Utility"}, otherNames = {"Configs", "Binds", "Alts", "Move HUD"};
             int y = py + 58;
             for (int i = 0; i < mainNames.length; i++) { drawSideItem(g, font, px + 8, y, sidebarW - 16, 20, i, mainNames[i], tab == i && query.isEmpty(), mouseX, mouseY); y += 23; }
-            y += 18;
-            for (int i = 0; i < otherNames.length; i++) { int id = 4 + i; drawSideItem(g, font, px + 8, y, sidebarW - 16, 20, id, otherNames[i], id == 4 && tab == 4 && query.isEmpty(), mouseX, mouseY); y += 23; }
-            drawSideItem(g, font, px + 8, py + panelH - 28, sidebarW - 16, 20, 7, "Close", false, mouseX, mouseY);
+            y += 14;
+            for (int i = 0; i < otherNames.length; i++) { int id = 4 + i; drawSideItem(g, font, px + 8, y, sidebarW - 16, 20, id, otherNames[i], id == 4 && tab == 4 && query.isEmpty(), mouseX, mouseY); y += 22; }
+            drawSideItem(g, font, px + 8, py + panelH - 28, sidebarW - 16, 20, 8, "Close", false, mouseX, mouseY);
 
             int contentX = px + sidebarW + 12, contentW = panelW - sidebarW - 24, topY = py + 10, folderW = 22, searchW = contentW - folderW - 8;
             searchRect[0] = contentX; searchRect[1] = topY; searchRect[2] = searchW; searchRect[3] = 22;
@@ -3164,7 +3284,8 @@ public class VisualMod implements ClientModInitializer {
                 int id = r[4]; openFeature = null; searchFocus = false;
                 if (id <= 4) { tab = id; query = ""; scroll = 0; }
                 else if (id == 5) openBinds();
-                else if (id == 6) openHudEditor();
+                else if (id == 6) openAltManager();
+                else if (id == 7) openHudEditor();
                 else onClose();
                 return true;
             }
@@ -3183,6 +3304,169 @@ public class VisualMod implements ClientModInitializer {
         }
 
         private boolean debounce() { long now = System.currentTimeMillis(); if (now - lastClickTimeMs < 250) return true; lastClickTimeMs = now; return false; }
+    }
+
+    private static final class AltManagerScreen extends Screen {
+        private String input;
+        private boolean leftWasDown = isLeftDown(Minecraft.getInstance());
+        private boolean rightWasDown = isRightDown(Minecraft.getInstance());
+        private final List<int[]> altRows = new ArrayList<>();
+        private final int[] applyBtn = new int[4];
+        private final int[] randomBtn = new int[4];
+        private final int[] backBtn = new int[4];
+        private final boolean[] kPrev = new boolean[400];
+        private long bsSince = 0L;
+        private long bsLast = 0L;
+
+        private AltManagerScreen() {
+            super(Component.literal("Alt Manager"));
+            this.input = getCurrentUsername();
+        }
+
+        @Override
+        public boolean isPauseScreen() {
+            return false;
+        }
+
+        private void pollInput(Minecraft mc) {
+            long now = System.currentTimeMillis();
+            boolean shift = rawKeyDown(mc, 340) || rawKeyDown(mc, 344);
+            for (int k = 48; k <= 90; k++) {
+                boolean isNum = k >= 48 && k <= 57;
+                boolean isLetter = k >= 65 && k <= 90;
+                if (!isNum && !isLetter) continue;
+                boolean d = rawKeyDown(mc, k);
+                if (d && !kPrev[k] && input.length() < 16) {
+                    char ch = (char) k;
+                    if (isLetter && !shift) ch = Character.toLowerCase(ch);
+                    input += ch;
+                }
+                kPrev[k] = d;
+            }
+            boolean minus = rawKeyDown(mc, 45);
+            if (minus && !kPrev[45] && shift && input.length() < 16) {
+                input += '_';
+            }
+            kPrev[45] = minus;
+
+            boolean bs = rawKeyDown(mc, 259);
+            if (bs && !input.isEmpty()) {
+                if (bsSince == 0L) {
+                    bsSince = now;
+                    bsLast = now;
+                    input = input.substring(0, input.length() - 1);
+                } else if (now - bsSince > 350L && now - bsLast > 45L) {
+                    bsLast = now;
+                    input = input.substring(0, input.length() - 1);
+                }
+            }
+            if (!bs) bsSince = 0L;
+
+            boolean enter = rawKeyDown(mc, 257);
+            if (enter && !kPrev[257]) {
+                changeOfflineNick(input);
+            }
+            kPrev[257] = enter;
+        }
+
+        private boolean in(int[] r, int mx, int my) {
+            return mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3];
+        }
+
+        private void drawBtn(GuiGraphicsExtractor g, Font font, int[] r, String text, boolean accent, int mx, int my) {
+            boolean hov = in(r, mx, my);
+            int bg = accent ? (hov ? accB() : accA()) : (hov ? 0xFF343242 : 0xFF262432);
+            roundRect(g, r[0], r[1], r[2], r[3], 5, bg);
+            g.text(font, text, r[0] + (r[2] - font.width(text)) / 2, r[1] + (r[3] - 8) / 2, accent ? DARK : WHITE, false);
+        }
+
+        @Override
+        public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+            super.extractRenderState(g, mouseX, mouseY, delta);
+            if (minecraft == null || minecraft.font == null) return;
+            lastMouseX = mouseX;
+            lastMouseY = mouseY;
+            pollInput(minecraft);
+
+            Font font = minecraft.font;
+            int panelW = Math.min(width - 24, 420);
+            int panelH = Math.min(height - 24, 290);
+            int px = (width - panelW) / 2;
+            int py = (height - panelH) / 2;
+
+            roundRect(g, px, py, panelW, panelH, 8, menuBg());
+            g.text(font, "Alt Manager (Offline)", px + 16, py + 14, WHITE, true);
+            String cur = "Текущий: " + getCurrentUsername();
+            g.text(font, cur, px + panelW - 16 - font.width(cur), py + 14, accA(), false);
+
+            int boxX = px + 16, boxY = py + 38, boxW = panelW - 32, boxH = 24;
+            roundRect(g, boxX, boxY, boxW, boxH, 5, 0xFF16151D);
+            frame(g, boxX, boxY, boxX + boxW, boxY + boxH, 1, accA());
+            String blink = (System.currentTimeMillis() / 500L) % 2 == 0 ? "_" : "";
+            g.text(font, input + blink, boxX + 8, boxY + 8, WHITE, false);
+
+            int bw = (boxW - 16) / 3;
+            applyBtn[0] = boxX; applyBtn[1] = boxY + 32; applyBtn[2] = bw; applyBtn[3] = 22;
+            randomBtn[0] = boxX + bw + 8; randomBtn[1] = boxY + 32; randomBtn[2] = bw; randomBtn[3] = 22;
+            backBtn[0] = boxX + (bw + 8) * 2; backBtn[1] = boxY + 32; backBtn[2] = bw; backBtn[3] = 22;
+
+            drawBtn(g, font, applyBtn, "Сменить ник", true, mouseX, mouseY);
+            drawBtn(g, font, randomBtn, "Случайный", false, mouseX, mouseY);
+            drawBtn(g, font, backBtn, "Назад", false, mouseX, mouseY);
+
+            if (!altStatus.isEmpty() && System.currentTimeMillis() - altStatusAt < 4000L) {
+                g.text(font, altStatus, boxX, boxY + 60, GREEN, false);
+            }
+
+            altRows.clear();
+            int listY = boxY + 76;
+            g.text(font, "Сохранённые аккаунты (ЛКМ - вход, ПКМ - удалить):", boxX, listY - 12, GRAY, false);
+            int maxVisible = Math.max(1, (py + panelH - 14 - listY) / 22);
+            for (int i = 0; i < Math.min(savedAlts.size(), maxVisible); i++) {
+                String alt = savedAlts.get(i);
+                int ry = listY + i * 22;
+                boolean active = alt.equals(getCurrentUsername());
+                boolean hov = mouseX >= boxX && mouseX <= boxX + boxW && mouseY >= ry && mouseY <= ry + 18;
+                roundRect(g, boxX, ry, boxW, 18, 4, active ? trackOn() : (hov ? 0xFF282634 : CARD_BG));
+                g.text(font, alt, boxX + 8, ry + 5, active ? WHITE : GRAY, false);
+                altRows.add(new int[] {boxX, ry, boxW, 18, i});
+            }
+
+            boolean down = isLeftDown(minecraft);
+            if (down && !leftWasDown) {
+                if (in(applyBtn, mouseX, mouseY)) {
+                    changeOfflineNick(input);
+                } else if (in(randomBtn, mouseX, mouseY)) {
+                    input = "Player_" + RNG.nextInt(1000, 9999);
+                    changeOfflineNick(input);
+                } else if (in(backBtn, mouseX, mouseY)) {
+                    onClose();
+                } else {
+                    for (int[] row : altRows) {
+                        if (in(row, mouseX, mouseY)) {
+                            String chosen = savedAlts.get(row[4]);
+                            input = chosen;
+                            changeOfflineNick(chosen);
+                            break;
+                        }
+                    }
+                }
+            }
+            leftWasDown = down;
+
+            boolean rdown = isRightDown(minecraft);
+            if (rdown && !rightWasDown) {
+                for (int[] row : altRows) {
+                    if (in(row, mouseX, mouseY)) {
+                        String removed = savedAlts.remove(row[4]);
+                        saveAlts();
+                        setAltStatus("Удалён: " + removed);
+                        break;
+                    }
+                }
+            }
+            rightWasDown = rdown;
+        }
     }
 
     private static final class BindsScreen extends Screen {
