@@ -311,9 +311,10 @@ public class VisualMod implements ClientModInitializer {
 
     private static long auraLastClickMs = 0L;
     private static int auraNextDelayMs = 250;
-    private static float auraYaw = 0.0F;
-    private static float auraPitch = 0.0F;
+    private static float auraLastYaw = 0.0F;
+    private static float auraLastPitch = 0.0F;
     private static boolean auraRotInit = false;
+    private static boolean auraSprintDropped = false;
 
     private static int triggerRestoreSlot = -1;
     private static int triggerRestoreTicks = 0;
@@ -1311,6 +1312,7 @@ public class VisualMod implements ClientModInitializer {
         auraLastClickMs = System.currentTimeMillis();
         auraNextDelayMs = RNG.nextInt(235, 315);
         auraRotInit = false;
+        auraSprintDropped = false;
         notifyPlayer("KillAura [SpookyTime] -> " + onOff(killAura));
     }
 
@@ -1321,130 +1323,134 @@ public class VisualMod implements ClientModInitializer {
         return a;
     }
 
+    private static float applyGcd(Minecraft mc, float target, float prev) {
+        if (mc == null || mc.options == null) return target;
+        double sens = mc.options.sensitivity().get();
+        double f = sens * 0.6D + 0.2D;
+        double gcd = f * f * f * 8.0D * 0.15D;
+        if (gcd <= 1.0e-6D) return target;
+        float delta = wrapDegrees(target - prev);
+        float snapped = (float) (Math.round(delta / gcd) * gcd);
+        return wrapDegrees(prev + snapped);
+    }
+
+    private static boolean hasLineOfSight(LocalPlayer player, Vec3 eye, Vec3 point) {
+        HitResult hit = player.level().clip(new ClipContext(
+            eye,
+            point,
+            ClipContext.Block.COLLIDER,
+            ClipContext.Fluid.NONE,
+            player
+        ));
+        return hit.getType() == HitResult.Type.MISS;
+    }
+
     private static LivingEntity findSpookyAuraTarget(LocalPlayer player, double range) {
         if (player == null || player.level() == null) return null;
-        AABB box = player.getBoundingBox().inflate(range + 0.35D);
-        double maxDistSq = range * range;
         Vec3 eye = player.getEyePosition(1.0F);
+        double maxDistSq = range * range;
+        AABB box = player.getBoundingBox().inflate(range + 0.35D);
 
         return player.level().getEntitiesOfClass(LivingEntity.class, box, entity -> {
-            if (entity == player || !entity.isAlive() || entity.isRemoved() || entity.isSpectator()) {
-                return false;
-            }
-            if (entity.isInvisibleTo(player)) {
-                return false;
-            }
-            if (entity instanceof Player pl && (pl.isCreative() || pl.isSpectator())) {
-                return false;
-            }
+            if (entity == player || !entity.isAlive() || entity.isRemoved() || entity.isSpectator()) return false;
+            if (entity.isInvisibleTo(player)) return false;
+            if (entity instanceof Player pl && (pl.isCreative() || pl.isSpectator())) return false;
+
             int targetMode = S("aura.targets");
             if (targetMode == 0 && !(entity instanceof Player)) return false;
-            if (targetMode == 1 && !(entity instanceof Player) && entity.getType().getCategory().isFriendly()) {
-                return false;
-            }
+            if (targetMode == 1 && !(entity instanceof Player) && entity.getType().getCategory().isFriendly()) return false;
 
-            Vec3 targetPoint = entity.getBoundingBox().getCenter();
-            if (eye.distanceToSqr(targetPoint) > maxDistSq) return false;
-
-            var hit = player.level().clip(new ClipContext(
-                eye,
-                targetPoint,
-                ClipContext.Block.COLLIDER,
-                ClipContext.Fluid.NONE,
-                player
-            ));
-            return hit.getType() == HitResult.Type.MISS;
+            AABB bb = entity.getBoundingBox();
+            Vec3 aim = new Vec3(
+                (bb.minX + bb.maxX) * 0.5D,
+                bb.minY + (bb.maxY - bb.minY) * 0.65D,
+                (bb.minZ + bb.maxZ) * 0.5D
+            );
+            if (eye.distanceToSqr(aim) > maxDistSq) return false;
+            return hasLineOfSight(player, eye, aim);
         }).stream()
             .min(Comparator.comparingDouble(e -> e.distanceToSqr(player)))
             .orElse(null);
     }
 
-    private static boolean rotateSpooky(LocalPlayer player, LivingEntity target, boolean applyToPlayer) {
+    private static boolean rotateSpookyAttack(Minecraft mc, LocalPlayer player, LivingEntity target) {
         if (!auraRotInit) {
-            auraYaw = player.getYRot();
-            auraPitch = player.getXRot();
+            auraLastYaw = player.getYRot();
+            auraLastPitch = player.getXRot();
             auraRotInit = true;
         }
 
         Vec3 eye = player.getEyePosition(1.0F);
         AABB bb = target.getBoundingBox();
-        Vec3 aim = new Vec3(
-            (bb.minX + bb.maxX) * 0.5D,
-            bb.minY + (bb.maxY - bb.minY) * 0.68D,
-            (bb.minZ + bb.maxZ) * 0.5D
-        );
+        double aimY = bb.minY + (bb.maxY - bb.minY) * (0.56D + RNG.nextDouble() * 0.22D);
+        Vec3 aim = new Vec3((bb.minX + bb.maxX) * 0.5D, aimY, (bb.minZ + bb.maxZ) * 0.5D);
 
         double dx = aim.x - eye.x;
         double dy = aim.y - eye.y;
         double dz = aim.z - eye.z;
         double horiz = Math.sqrt(dx * dx + dz * dz);
 
-        float targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0D);
-        float targetPitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
+        float rawYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0D);
+        float rawPitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
 
-        float yawDiff = wrapDegrees(targetYaw - auraYaw);
-        float pitchDiff = targetPitch - auraPitch;
+        float maxYawStep = 19.0F + RNG.nextFloat() * 14.0F;
+        float maxPitchStep = 9.5F + RNG.nextFloat() * 7.5F;
 
-        float maxYawStep = 26.0F + RNG.nextFloat() * 14.0F;
-        float maxPitchStep = 14.0F + RNG.nextFloat() * 8.0F;
+        float stepYaw = Math.max(-maxYawStep, Math.min(maxYawStep, wrapDegrees(rawYaw - auraLastYaw)));
+        float stepPitch = Math.max(-maxPitchStep, Math.min(maxPitchStep, rawPitch - auraLastPitch));
 
-        float stepYaw = Math.max(-maxYawStep, Math.min(maxYawStep, yawDiff));
-        float stepPitch = Math.max(-maxPitchStep, Math.min(maxPitchStep, pitchDiff));
+        float candYaw = wrapDegrees(auraLastYaw + stepYaw + (RNG.nextFloat() - 0.5F) * 1.1F);
+        float candPitch = Math.max(-89.0F, Math.min(89.0F, auraLastPitch + stepPitch + (RNG.nextFloat() - 0.5F) * 0.7F));
 
-        auraYaw = wrapDegrees(auraYaw + stepYaw + (RNG.nextFloat() - 0.5F) * 1.4F);
-        auraPitch = Math.max(-89.0F, Math.min(89.0F, auraPitch + stepPitch + (RNG.nextFloat() - 0.5F) * 0.9F));
+        auraLastYaw = applyGcd(mc, candYaw, auraLastYaw);
+        auraLastPitch = Math.max(-89.0F, Math.min(89.0F, applyGcd(mc, candPitch, auraLastPitch)));
 
-        if (applyToPlayer) {
-            player.setYRot(auraYaw);
-            player.setXRot(auraPitch);
-        }
+        player.setYRot(auraLastYaw);
+        player.setXRot(auraLastPitch);
 
-        return Math.abs(wrapDegrees(targetYaw - auraYaw)) < 14.0F && Math.abs(targetPitch - auraPitch) < 12.0F;
+        return Math.abs(wrapDegrees(rawYaw - auraLastYaw)) < 11.5F
+            && Math.abs(rawPitch - auraLastPitch) < 10.0F;
     }
 
     private static void handleSpookyKillAura(Minecraft mc, LocalPlayer player) {
         if (!killAura || mc == null || player == null || mc.gameMode == null || getCurrentScreen(mc) != null) {
             auraRotInit = false;
+            auraSprintDropped = false;
             return;
         }
-        if (S("trigger.using") == 1 && player.isUsingItem()) {
-            return;
-        }
+        if (S("trigger.using") == 1 && player.isUsingItem()) return;
         if (S("aura.weapon") == 1) {
             ItemStack main = player.getMainHandItem();
-            if (!main.is(ItemTags.SWORDS) && !main.is(ItemTags.AXES)) {
-                return;
-            }
+            if (!main.is(ItemTags.SWORDS) && !main.is(ItemTags.AXES)) return;
         }
 
         double range = Math.max(2.6D, Math.min((double) S("aura.range"), 3.12D));
         LivingEntity target = findSpookyAuraTarget(player, range);
         if (target == null) {
             auraRotInit = false;
+            auraSprintDropped = false;
             return;
         }
 
-        boolean aimReady = true;
-        if (S("aura.rotate") == 1) {
-            aimReady = rotateSpooky(player, target, true);
-        }
-        if (!aimReady) return;
+        boolean aimReady = S("aura.rotate") != 1 || rotateSpookyAttack(mc, player, target);
 
         long now = System.currentTimeMillis();
-        if (now - auraLastClickMs < auraNextDelayMs) return;
-        if (player.getAttackStrengthScale(1.0F) < 0.93F) return;
+        boolean cooldownReady = (now - auraLastClickMs >= auraNextDelayMs)
+            && player.getAttackStrengthScale(1.0F) >= 0.93F;
 
-        if (S("aura.crits") == 1 && !hasTriggerMoveRestrictions(player) && !canTriggerCrit(player)) {
+        if (S("aura.sprint") == 1 && cooldownReady && !auraSprintDropped && player.isSprinting()) {
+            if (mc.options != null) mc.options.keySprint.setDown(false);
+            player.setSprinting(false);
+            auraSprintDropped = true;
             return;
         }
 
-        if (S("aura.sprint") == 1 && player.isSprinting()) {
-            if (mc.options != null) mc.options.keySprint.setDown(false);
-            player.setSprinting(false);
-        }
+        if (!aimReady || !cooldownReady) return;
+        if (S("aura.crits") == 1 && !hasTriggerMoveRestrictions(player) && !canTriggerCrit(player)) return;
 
         auraLastClickMs = now;
         auraNextDelayMs = RNG.nextInt(235, 315);
+        auraSprintDropped = false;
 
         mc.gameMode.attack(player, target);
         swingHand(player, InteractionHand.MAIN_HAND);
@@ -2050,6 +2056,7 @@ public class VisualMod implements ClientModInitializer {
         glslShaders = false;
         killAura = false;
         auraRotInit = false;
+        auraSprintDropped = false;
         triggerBot = false;
         restoreTriggerSlot(mc != null ? mc.player : null, true);
         applyZoom(mc);
@@ -2120,6 +2127,7 @@ public class VisualMod implements ClientModInitializer {
         LocalPlayer player = mc.player;
         if (player == null || mc.level == null) {
             auraRotInit = false;
+            auraSprintDropped = false;
             restoreTriggerSlot(null, true);
             targetEntity = null;
             shownFor = null;
